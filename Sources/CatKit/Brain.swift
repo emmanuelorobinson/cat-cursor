@@ -34,15 +34,6 @@ public struct Frame {
 struct Spring {
     var value: Double, speed = 0.0
     init(_ value: Double) { self.value = value }
-    /// Towards a goal that moved steadily at `pace` to get where it is now. Exact, so it follows
-    /// the same however stiff it is and however long a frame takes.
-    mutating func follow(_ goal: Double, moving pace: Double, _ stiffness: Double, _ dt: Double) {
-        let behind = 2 * pace / stiffness
-        value += pace * dt + behind; speed -= pace
-        reach(goal, stiffness, dt)
-        value -= behind; speed += pace
-    }
-
     mutating func reach(_ goal: Double, _ stiffness: Double, _ dt: Double) {
         let x = value - goal, k = (speed + stiffness * x) * dt, e = exp(-stiffness * dt)
         value = goal + (x + k) * e
@@ -84,10 +75,7 @@ public struct Brain {
     private var course: (way: Vec, at: Double)?
     /// How far from a walk to a run she is, and how long her steps are, 0...1.
     private var pace = Spring(0), step = Spring(0)
-    /// The spot she keeps in front of her: the pointer, or on its heels when it runs away.
-    private var spot = Vec(0, 0), spotSpeed = Vec(0, 0), spotted = Vec(0, 0)
-    /// How far she has had to duck to fit under the top of the screen.
-    private var duck = Spring(0)
+    private var x = Spring(0), y = Spring(0)
     /// Which way her feet go, −1 backwards to 1.
     private var tread = Spring(1)
     /// The pointer without the jitter of whole pixels: closer behind it the faster it goes.
@@ -99,13 +87,19 @@ public struct Brain {
     private var recoil = Spring(0)
     /// How fast the pointer is going, points a second, over the last few frames.
     private var rush = 0.0
-    /// When the pointer last jumped without crossing the space between: something moved it for you.
-    private var leapt = -10.0
+    /// How hard she is going: as fast as the pointer or as fast as herself, whichever is more.
+    /// Her legs answer to this, so they are off as soon as your hand is.
+    private var effort = 0.0
+    /// How near she is to flat out, and the top of her speed just lately, for stopping from.
+    private var dash = Spring(0), peak = 0.0
+    private var skid: (at: Double, hard: Double)?
     /// When she last had something to do: until a while after, she stays at the angle she did it.
     private var busyAt = -10.0
     /// The far end of a short string tied to the pointer. The line it makes is the way the
     /// pointer is going, however slowly, without the jitter of whole-pixel steps.
     private var tow = CGPoint.zero
+    /// The way she is being led, never turning on the spot.
+    private var led = Vec(0, 0)
     /// Where the pointer was when it last clearly moved, and when that was.
     private var mark = CGPoint.zero
     private var markedAt = -10.0
@@ -156,7 +150,6 @@ public struct Brain {
         // Judged by ground covered, not by the frame: slow movement is still movement.
         let crept = hypot(pointer.x - mark.x, pointer.y - mark.y) > 1.4
         if crept { mark = pointer; markedAt = clock }
-        if moved > 100, rush < 1000 { leapt = clock }
         rush += (moved / dt - rush) * (1 - exp(-dt * 45))
         if crept || s.held || s.left + s.right + s.middle > 0 || !smack.isOver { busyAt = clock }
         if crept { idle = 0 } else if s.held { stay() } else { idle += dt }
@@ -184,13 +177,17 @@ public struct Brain {
         recoil.reach(backing == nil ? 0 : 1, 24, dt)
         drive.back = recoil.value
         drive.pace = pace.value; drive.step = step.value
+        drive.dash = clamp01(dash.value)
+        drive.brake = skid.map { $0.hard * (span(clock, $0.at, $0.at + 0.05) - span(clock, $0.at + 0.13, $0.at + 0.42)) } ?? 0
         let goal = face(motion, dt: dt)
         smack.advance(clock: clock)
         // Her head goes first and quickly; the rest comes round after it. Settling, all in good time.
         let hurry = span(rush, 400, 1500), calm = clock - busyAt > 1
-        head.reach(goal, calm ? 17 : lerp(26, 34, hurry), dt)
-        facing.reach(head.value, calm ? 13 : lerp(15, 20, hurry), dt)
-        tail.reach(facing.value, 14, dt)
+        // Thrown across the screen, she whips round and is gone.
+        let whip = max(span(rush, 700, 2400), clamp01(dash.value))
+        head.reach(goal, calm ? 17 : lerp(lerp(26, 34, hurry), 60, whip), dt)
+        facing.reach(head.value, calm ? 13 : lerp(lerp(15, 20, hurry), 46, whip), dt)
+        tail.reach(facing.value, lerp(14, 28, whip), dt)
         yarn.reach(motion == .drag ? 1 : 0, 18, dt)
         let side = cos(facing.value)
         let settled = abs(facing.value - goal) < 0.01 && abs(tail.value - goal) < 0.01
@@ -217,6 +214,14 @@ public struct Brain {
         return f
     }
 
+    /// The pointer turned back and then stopped before it was clear of her, so it is not in
+    /// front of her. She turns to it at once instead of waiting.
+    private var passed: Bool {
+        guard let at, clock - markedAt > 0.5, smack.isOver else { return false }
+        let dot = Vec(pointer.x - at.x, pointer.y - at.y) / scale - Self.ahead(aim)
+        return (dot * Self.unit(Vec(-cos(aim), -sin(aim) * Pose.slope))).sum() < -14
+    }
+
     /// Coming round, on the spot or not: that takes steps.
     private var turning: Bool { abs(aim - facing.value) > 0.12 && abs(facing.speed) > 0.3 }
 
@@ -228,13 +233,14 @@ public struct Brain {
     /// The turn to head for: along her path while she travels, side-on once she has stopped.
     private mutating func face(_ motion: Motion, dt: Double) -> Double {
         // The pointer's path, never her own: she also moves when she only swings round it.
-        if [.walk, .run, .drag].contains(motion), creeping {
+        let stopping = clock - markedAt > 0.35 && course.map { cos(Heading.turn(along: $0.way) - facing.value) < 0 } ?? true
+        if [.walk, .run, .drag].contains(motion), creeping, !stopping {
             // Slowly, along the string; fast, along the smoothed path.
             let slow = Vec(pointer.x - tow.x, pointer.y - tow.y)
             let led = span(hypot(leadX.speed, leadY.speed), 90 * scale, 300 * scale)
             let v = Self.unit(lerp(Self.unit(slow), Self.unit(Vec(leadX.speed, leadY.speed)), led))
             var way = course?.way ?? v
-            way += (v - way) * (1 - exp(-dt * 30))
+            way += (v - way) * (1 - exp(-dt * lerp(30, 90, span(rush, 1200, 3000))))
             // Half way through a reversal there is no direction left; take the new one.
             course = ((way * way).sum() < 0.01 ? v : way, clock)
         } else if let c = course, cos(Heading.turn(along: c.way) - facing.value) < 0 {
@@ -242,10 +248,10 @@ public struct Brain {
             course = nil
         }
         // Between two flicks of the wrist she keeps looking where she was going.
-        if let c = course, clock - c.at > 0.9 || action != nil { course = nil }
+        if let c = course, clock - c.at > 0.9 || action != nil || passed { course = nil }
         if backing != nil { return aim }
         // Clicking away on one spot, she stays as she is. Only a real pause settles her side-on.
-        if course == nil, action == nil, clock - busyAt < 1.2, fitting(aim) == aim { return aim }
+        if course == nil, action == nil, clock - busyAt < 1.2, fitting(aim) == aim, !passed { return aim }
         let goal = fitting(course.map { Heading.turn(along: $0.way) } ?? side)
 
         let full = 2 * Double.pi
@@ -319,11 +325,12 @@ public struct Brain {
         return Vec(-c * (20 + 56 * up * up), -3 - 71 * s + 44 * s * s)
     }
 
-    /// Side-on, the way she is already more or less facing, unless the screen ends there.
+    /// Side-on, toward the pointer, or the way she is more or less facing, unless the screen ends there.
     private var side: Double {
-        let room = 65 * scale
+        let room = 65 * scale, dx = pointer.x - (at?.x ?? pointer.x)
         if pointer.x + room > screen.maxX { return .pi }
         if pointer.x - room < screen.minX { return 0 }
+        if abs(dx) > 8 * scale { return dx > 0 ? .pi : 0 }
         return cos(facing.value) < -1e-6 ? .pi : 0
     }
 
@@ -333,83 +340,89 @@ public struct Brain {
         return feet + 60 * scale > screen.maxY && sin(turn) > 0.2 || feet < screen.minY - 6 * scale && sin(turn) < -0.2 ? side : turn
     }
 
-    /// Follows the pointer so that it is always just in front of her, whichever way she faces.
-    /// Returns the distance left.
+    /// Follows the pointer as if towed. Returns the distance left.
     ///
-    /// Where she is comes from two things only, both smooth: the spot she follows, and the way
-    /// she faces. So doubling back she walks a curve round the pointer.
+    /// Her place is behind the pointer, on the line it is taking. She only ever goes the way it
+    /// goes: when it doubles back she stays put and turns on the spot while it passes her, and
+    /// sets off again once it is out in front. Turning by itself never moves her.
     private mutating func travel(_ s: Senses, dt: Double, snap: Bool) -> Double {
         let to = Vec(s.pointer.x, s.pointer.y)
-        let rolling = clock - scrolledAt < 0.35
+        let front = Self.ahead(aim)
+        var goal = to - front * scale
+        // Under the top of the screen the pointer is up by her face: a little further off.
+        let low = max(0, goal.y - (s.screen.maxY - 98 * scale))
+        goal.y -= low
+        goal.x += cos(aim) * 10 * scale * span(low, 0, 40 * scale)
+
+        let here = at.map { Vec($0.x, $0.y) } ?? goal
+        var left = goal - here
+        let gap = (left * left).sum().squareRoot()
         let locked = action.map { [.dizzy, .purr].contains($0.motion) } ?? false
-        // How fast the pointer went to get here, this very frame.
-        let went = snap ? Vec(0, 0) : (to - spotted) / dt
-        spotted = to
-        var lag = to - spot
-        var gap = (lag * lag).sum().squareRoot()
         if locked, !snap {
             // Too dizzy to follow, unless the pointer has really gone.
             if gap > 260 { action = nil } else {
-                spotSpeed = Vec(0, 0); leadX = Spring(to.x); leadY = Spring(to.y)
+                x.speed = 0; y.speed = 0; leadX = Spring(to.x); leadY = Spring(to.y)
                 return 0
             }
         }
-        let snap = snap || gap > 4000
-        if snap {
-            spot = to; spotSpeed = Vec(0, 0); lag = Vec(0, 0); speed = 0
+        if snap || gap > 4000 {
+            at = CGPoint(x: goal.x, y: goal.y); x = Spring(goal.x); y = Spring(goal.y); speed = 0
             leadX = Spring(to.x); leadY = Spring(to.y)
+            return 0
         }
-        let sharp = 45 + rush * 0.35
-        leadX.reach(to.x, sharp, dt); leadY.reach(to.y, sharp, dt)
+        leadX.reach(to.x, 45 + rush * 0.35, dt); leadY.reach(to.y, 45 + rush * 0.35, dt)
+        let lead = Vec(leadX.speed, leadY.speed), string = Vec(pointer.x - tow.x, pointer.y - tow.y)
+        let brisk = (lead * lead).sum().squareRoot() > 60 * scale
+        backUp(toward: brisk ? CGVector(dx: lead.x, dy: lead.y)
+            : creeping && (string * string).sum() > 16 ? CGVector(dx: string.x, dy: string.y) : nil, dt: dt)
 
-        // Straight ahead the pointer may run off and she chases. Any other way would put it
-        // beside or behind her, so there she keeps right up with it.
-        let nose = Self.unit(Vec(-cos(facing.value), -sin(facing.value) * Pose.slope)), flank = Vec(-nose.y, nose.x)
-        // Clicked before she has caught up, she springs the rest of the way.
-        let near = lerp(18, 45, span(rush, 0, 250)) + rush * 0.13
-        let eager = !smack.isOver ? 160 : rolling ? 26.0 : lerp(20, 36, span(rush, 250, 1500))
-        let close = lerp(eager, smack.isOver ? near : max(near, 160), span(clock - leapt, 0.3, 0.9))
-        let ahead = (lag * nose).sum()
-        var on = Spring(-ahead), off = Spring(-(lag * flank).sum())
-        on.speed = (spotSpeed * nose).sum(); off.speed = (spotSpeed * flank).sum()
-        // Everything here is measured from where the pointer is now.
-        let run = snap ? Vec(0, 0) : went
-        on.follow(0, moving: (run * nose).sum(), lerp(close, eager, span(ahead, 0, 140 * scale)), dt)
-        off.follow(0, moving: (run * flank).sum(), close, dt)
-        spot = to + nose * on.value + flank * off.value
-        spotSpeed = nose * on.speed + flank * off.speed
+        // Quick to follow, quicker the faster it goes; clicked before she is there, she springs.
+        let rolling = clock - scrolledAt < 0.35
+        var eager = !smack.isOver ? 160 : rolling ? 26.0 : 25 + 26 * span(rush, 100, 1200) + 34 * span(rush, 1200, 4000)
+        if clock - markedAt < 0.45 {
+            let heed = span((lead * lead).sum().squareRoot(), 15 * scale, 110 * scale)
+            led += (lerp(Self.unit(string), Self.unit(lead), heed) - led) * (1 - exp(-dt * 50))
+            let way = Self.unit(led), side = Vec(-way.y, way.x)
+            let on = (left * way).sum(), off = (left * side).sum(), soft = 8 * scale
+            // Never against the pointer, and into line behind it only as fast as she is led.
+            // Creeping along, it would take for ever to pass her: a few small steps put her right.
+            let steps = 7 * (1 - span((lead * lead).sum().squareRoot(), 60, 220)) + 0.001, fall = span(speed, 60 * scale, 260 * scale)
+            let ahead = on > 0 ? on * on / (on + soft) : steps * tanh(on / steps)
+            left = way * ahead + side * lerp(steps * tanh(off / steps), off, fall)
+            // Gently off the mark as it passes her, or she has to snatch at it later.
+            if smack.isOver { eager = lerp(30, eager, span(on, 0, 30 * scale)) }
+        } else if smack.isOver {
+            // It has stopped: the last step or two into place, at her leisure.
+            eager = 10
+        }
+        goal = here + left
+        x.reach(goal.x, eager, dt); y.reach(goal.y, eager, dt)
+        at = CGPoint(x: x.value, y: y.value)
 
-        let string = CGVector(dx: pointer.x - tow.x, dy: pointer.y - tow.y)
-        backUp(toward: hypot(leadX.speed, leadY.speed) > 60 * scale ? CGVector(dx: leadX.speed, dy: leadY.speed)
-            : creeping && hypot(string.dx, string.dy) > 4 ? string : nil, dt: dt)
-
-        // However hard it is thrown about, the pointer never gets past her nose or far to her side.
-        func atMost(_ v: Double, _ most: Double) -> Double { most * tanh(v / most) }
-        let slip = nose * (on.value > 0 ? atMost(on.value, 16 * scale) : on.value) + flank * atMost(off.value, 18 * scale)
-        var feet = to + slip - Self.ahead(facing.value) * scale
-        // Under the top of the screen the pointer is up by her face: a little further off.
-        let low = max(0, feet.y - (s.screen.maxY - 98 * scale))
-        if snap { duck = Spring(low) } else { duck.reach(low, 40, dt) }
-        feet.y -= duck.value
-        feet.x += cos(facing.value) * 10 * scale * span(duck.value, 0, 40 * scale)
-
-        let here = at ?? CGPoint(x: feet.x, y: feet.y)
-        at = CGPoint(x: feet.x, y: feet.y)
-        let covered = snap ? 0 : hypot(feet.x - here.x, feet.y - here.y)
-        // Her pace is the pointer's. Swinging round it takes steps, but is no reason to gallop.
-        speed += ((spotSpeed * spotSpeed).sum().squareRoot() - speed) * min(1, dt * 12)
+        let going = Vec(x.speed, y.speed), covered = hypot(x.value - here.x, y.value - here.y)
+        speed += (covered / dt - speed) * min(1, dt * 12)
         // Going up or down the screen each step covers less of it.
         let reachSeen = hypot(cos(facing.value), Pose.slope * sin(facing.value))
-        // One gait that grows with her speed: short steps, long steps, then a gallop.
-        pace.reach(backing == nil ? span(speed, 260 * scale, 640 * scale) : 0, 14, dt)
-        step.reach(max(0.55, span((spotSpeed * spotSpeed).sum().squareRoot(), 0, 130 * scale)), 30, dt)
-        let away = backing != nil || tread.value < 0 && (spotSpeed * nose).sum() < -0.3 * (spotSpeed * spotSpeed).sum().squareRoot()
-        let stride = lerp((away ? 40 : 34) * max(0.55, step.value), 105, clamp01(pace.value)) * scale * reachSeen
+        // One gait that grows with her speed: short steps, long steps, a gallop, and then leaps.
+        effort = max(speed, min(rush, (lead * lead).sum().squareRoot()))
+        let fast = backing == nil ? effort / scale : 0, setOff = pace.value < 0.05 && dash.value < 0.05
+        pace.reach(span(fast, 210, 520), 26, dt)
+        dash.reach(span(fast, 1900, 4200), 45, dt)
+        // From standing, the first thing she does is leap.
+        if setOff, dash.value > 0.05 { drive.gait = -0.8 }
+        // Out of a real sprint she has to dig her heels in.
+        peak = max(speed, peak * exp(-dt * 3))
+        if skid == nil, peak > 900, rush < min(speed * 0.8, peak * 0.45) { skid = (clock, span(peak, 700, 2200)) }
+        if rush > max(700, speed) || skid.map({ clock - $0.at > 0.5 && speed < 200 }) ?? false { skid = nil; peak = speed }
+        step.reach(max(0.55, span(effort, 0, 130 * scale)), 24, dt)
         // Feet go backwards only when she backs away; coming round they never change their mind.
+        let nose = Self.unit(Vec(-cos(facing.value), -sin(facing.value) * Pose.slope))
+        let away = backing != nil || tread.value < 0 && (going * nose).sum() < -0.3 * (going * going).sum().squareRoot()
         tread.reach(away ? -1 : 1, 90, dt)
-        drive.gait += min(covered / stride, dt * (away ? 11 : 3.4)) * 2 * .pi * tread.value
-        lag = to - spot
-        gap = (lag * lag).sum().squareRoot()
+        let stride = lerp(lerp((away ? 40 : 34) * max(0.55, step.value), 105, clamp01(pace.value)), 420, clamp01(dash.value)) * scale * reachSeen
+        let strides = min(covered / stride, dt * (away ? 11 : lerp(3.6, 5, clamp01(dash.value)))) * 2 * .pi * tread.value
+        // Turning on the spot is done with her feet too: about one round of all four for half a turn.
+        drive.gait += abs(strides) > abs(facing.speed) * dt * 2 ? strides : abs(facing.speed) * dt * 2
         return gap
     }
 
@@ -417,10 +430,11 @@ public struct Brain {
         if let a = action, !(dragging && clock > a.until - 0.2) { return a.motion }
         if dragging { return .drag }
         if clock - scrolledAt < 0.35 { return .roll }
-        if speed > 14 && gap > 1.5 || creeping && speed > 0.8 || turning {
+        if speed > 14 && gap > 1.5 || creeping && (speed > 0.8 || clock - markedAt < 0.35 && hypot(pointer.x - tow.x, pointer.y - tow.y) > 6) || turning {
             // A little stickiness, so she doesn't flicker between gaits.
+            let speed = max(speed, effort)
             let running = animator.motion == .run
-            return backing == nil && speed > (running ? 380 : 520) * scale ? .run : .walk
+            return backing == nil && speed > (running ? 330 : 390) * scale ? .run : .walk
         }
         if s.busy, idle > 1 { return .loading }
         if idle > sleepAfter { return .sleep }

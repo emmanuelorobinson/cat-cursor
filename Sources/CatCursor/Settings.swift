@@ -11,6 +11,7 @@ final class Settings: ObservableObject {
     @Published var on: Bool { didSet { store.set(on, forKey: "on"); changed() } }
     /// Leave the normal pointer showing instead of the dot.
     @Published var keepPointer: Bool { didSet { store.set(keepPointer, forKey: "keepPointer"); changed() } }
+    /// How big she is on screen, from `smallest` to `biggest`; 1 is how she was drawn.
     @Published var size: Double { didSet { store.set(size, forKey: "size"); changed() } }
     @Published var coatName: String { didSet { store.set(coatName, forKey: "coat"); changed() } }
     @Published var sleepAfter: Double { didSet { store.set(sleepAfter, forKey: "sleepAfter"); changed() } }
@@ -26,11 +27,19 @@ final class Settings: ObservableObject {
 
     var coat: Coat { .named(coatName) }
 
+    static let normal = 0.62, smallest = 0.5, biggest = 3.0
+    static let sizes: [(name: String, times: Double)] = [("Tiny", 0.5), ("Small", 0.75), ("Normal", 1), ("Large", 1.5), ("Huge", 2), ("Giant", 3)]
+    /// Her size as people think of it: so many times normal, in steps of a twentieth.
+    var times: Double {
+        get { (size / Self.normal * 20).rounded() / 20 }
+        set { size = min(Self.biggest, max(Self.smallest, (newValue * 20).rounded() / 20)) * Self.normal }
+    }
+
     init() {
-        store.register(defaults: ["on": true, "keepPointer": false, "size": 0.62, "coat": "Black", "sleepAfter": 30.0])
+        store.register(defaults: ["on": true, "keepPointer": false, "size": Self.normal, "coat": "Black", "sleepAfter": 30.0])
         on = store.bool(forKey: "on")
         keepPointer = store.bool(forKey: "keepPointer")
-        size = min(1.6, max(0.4, store.double(forKey: "size")))
+        size = min(Self.biggest * Self.normal, max(Self.smallest * Self.normal, store.double(forKey: "size")))
         coatName = store.string(forKey: "coat") ?? "Black"
         sleepAfter = max(5, store.double(forKey: "sleepAfter"))
         shortcut = store.data(forKey: "shortcut").map { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .standard
@@ -161,7 +170,15 @@ struct SettingsView: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 row("Size") {
-                    Slider(value: $settings.size, in: 0.4...1.6).frame(width: 150).accessibilityLabel("Size")
+                    HStack(spacing: 8) {
+                        // Halves and doubles are as far apart to the eye, so they are on the slider.
+                        Slider(value: Binding { log2(settings.times) } set: { settings.times = exp2($0) },
+                               in: log2(Settings.smallest)...log2(Settings.biggest)) { Text("Size") }
+                            minimumValueLabel: { Image(systemName: "cat.fill").font(.system(size: 9)) }
+                            maximumValueLabel: { Image(systemName: "cat.fill").font(.system(size: 17)) }
+                            .labelsHidden().frame(width: 165).accessibilityValue("\(percent) percent")
+                        Text("\(percent)%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                    }
                 }
                 row("Coat") {
                     HStack(spacing: 8) {
@@ -195,6 +212,8 @@ struct SettingsView: View {
             .background(card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
+
+    private var percent: Int { Int((settings.times * 100).rounded()) }
 
     private func row(_ title: String, @ViewBuilder _ control: () -> some View) -> some View {
         HStack { Text(title).fontWeight(.semibold); Spacer(); control() }.frame(minHeight: 26)

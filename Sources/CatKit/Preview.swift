@@ -167,37 +167,64 @@ public extension Sheet {
         return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
     }
 
-    /// Doubling back, a row each: up then down, down then up, right then left, left then right,
-    /// a diagonal and a corner. Every other frame at 60 a second, `true` to the screen: the
-    /// camera only pans at a steady pace, so any hop of hers shows.
-    static func following(scale: Double = 1.0) -> Data {
-        let cols = 22, rows = 6, cw = 135 * scale, ch = 250 * scale
-        let c = CGContext(data: nil, width: Int(cw) * cols, height: Int(ch) * rows, bitsPerComponent: 8, bytesPerRow: 0,
+    /// Doubling back, two rows each: up then down, down then up, right then left, and a corner.
+    /// Every other frame at 60 a second. The camera never moves, so this is what the screen shows.
+    static func following(scale: Double = 0.5) -> Data {
+        let cols = 18, cell = 340 * scale
+        let ways: [(Double, Double)] = [(1.5 * .pi, 0.5 * .pi), (0.5 * .pi, 1.5 * .pi), (.pi, 0), (.pi, 0.5 * .pi)]
+        let c = CGContext(data: nil, width: Int(cell) * cols, height: Int(cell) * ways.count * 2, bitsPerComponent: 8, bytesPerRow: 0,
                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.setFillColor(hex(0xE9E9E9)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
-        let ways: [(Double, Double)] = [(1.5 * .pi, 0.5 * .pi), (0.5 * .pi, 1.5 * .pi), (.pi, 0), (0, .pi), (1.25 * .pi, 0.25 * .pi), (.pi, 0.5 * .pi)]
         for (row, way) in ways.enumerated() {
             var brain = Brain(), s = Senses()
             s.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
             // Out and back in two strokes of a hand, easing in and out of each.
-            let far = 260.0, time = 0.45
-            for n in 0..<(120 + cols * 2) {
-                let t = Double(n) / 60 - 2 + 0.12
+            let far = 200.0, time = 0.45
+            for n in 0..<(60 + cols * 4) {
+                let t = Double(n) / 60 - 1 + 0.2
                 func eased(_ t: Double) -> Double { let u = clamp01(t / time); return far * u * u * u * (10 - 15 * u + 6 * u * u) }
-                let out = eased(t + time) - far, back = eased(t)
+                let out = eased(t), back = eased(t - time)
                 s.pointer = CGPoint(x: -cos(way.0) * out - cos(way.1) * back, y: -sin(way.0) * out - sin(way.1) * back)
-                let f = brain.step(s, dt: 1 / 60)
-                guard n >= 120 - 8, (n - 112) % 2 == 0, (n - 112) / 2 < cols else { continue }
+                let f = brain.step(s, dt: 1 / 60), k = (n - 60) / 2
+                guard n >= 60, n % 2 == 0 else { continue }
+                let left = Double(k % cols) * cell, bottom = Double(c.height) - Double(row * 2 + k / cols + 1) * cell
                 c.saveGState()
-                c.translateBy(x: (Double((n - 112) / 2) + 0.5) * cw, y: Double(c.height) - (Double(row) + 0.5) * ch)
+                c.clip(to: CGRect(x: left + 1, y: bottom + 1, width: cell - 2, height: cell - 2))
+                c.setFillColor(hex(0xDFDFDF)); c.fill(CGRect(x: left + 1, y: bottom + 1, width: cell - 2, height: cell - 2))
+                c.translateBy(x: left + cell / 2 + cos(way.0) * far / 2 * scale, y: bottom + cell / 2 + sin(way.0) * far / 2 * scale)
                 c.scaleBy(x: scale, y: scale)
-                let mid = CGPoint(x: -cos(way.1) * back, y: -sin(way.1) * back)
-                c.translateBy(x: (f.at.x - mid.x) / brain.scale * 0.8, y: (f.at.y - mid.y) / brain.scale * 0.8)
-                c.scaleBy(x: 0.8, y: 0.8)
-                Painter.target(in: c, coat: .all[0], at: Vec(s.pointer.x - f.at.x, s.pointer.y - f.at.y) / brain.scale)
+                c.translateBy(x: f.at.x, y: f.at.y)
+                c.scaleBy(x: brain.scale, y: brain.scale)
                 Painter.draw(f.pose, coat: .all[0], clock: 1, in: c, cell: 1.2)
+                Painter.target(in: c, coat: .all[0], at: Vec(s.pointer.x - f.at.x, s.pointer.y - f.at.y) / brain.scale)
                 c.restoreGState()
             }
+        }
+        return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+    }
+
+    /// The mouse thrown from one edge of the screen to the other, from standing: right, then
+    /// back again. A row for every other frame at 60 a second, two throws side by side.
+    static func dashing(scale: Double = 0.62) -> Data {
+        let rows = 17, far = 1500.0, time = 0.3, w = (far + 220) * scale, h = 100 * scale
+        let c = CGContext(data: nil, width: Int(w) * 2, height: Int(h) * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(hex(0xE9E9E9)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+        var brain = Brain(), s = Senses()
+        s.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+        for n in 0..<180 {
+            func eased(_ t: Double) -> Double { let u = clamp01(t / time); return far * u * u * u * (10 - 15 * u + 6 * u * u) }
+            let t = Double(n - 60) / 60
+            s.pointer = CGPoint(x: eased(t) - eased(t - 1), y: 0)
+            let f = brain.step(s, dt: 1 / 60), k = n - 60 - (n >= 120 ? 60 : 0)
+            guard n >= 60, k % 2 == 0, k / 2 < rows else { continue }
+            c.saveGState()
+            c.translateBy(x: (n >= 120 ? w : 0) + 110 * scale, y: Double(c.height) - Double(k / 2 + 1) * h + 22 * scale)
+            c.scaleBy(x: scale, y: scale)
+            c.translateBy(x: f.at.x, y: f.at.y); c.scaleBy(x: brain.scale, y: brain.scale)
+            Painter.draw(f.pose, coat: .all[0], clock: 1, in: c, cell: 1.2)
+            Painter.target(in: c, coat: .all[0], at: Vec(s.pointer.x - f.at.x, s.pointer.y - f.at.y) / brain.scale)
+            c.restoreGState()
         }
         return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
     }

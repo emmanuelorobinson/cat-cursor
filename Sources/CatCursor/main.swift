@@ -39,12 +39,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let toggle = menu.addItem(withTitle: settings.on ? "Use Normal Pointer" : "Use Cat Cursor", action: #selector(toggle), keyEquivalent: "")
         toggle.target = self
         if let s = settings.shortcut, s.key.count == 1 { toggle.keyEquivalent = s.key.lowercased(); toggle.keyEquivalentModifierMask = s.flags }
+        let sizes = NSMenu()
+        for (i, s) in Settings.sizes.enumerated() {
+            let choice = sizes.addItem(withTitle: "\(s.name) (\(Int(s.times * 100))%)", action: #selector(resize), keyEquivalent: "")
+            choice.target = self; choice.tag = i
+            choice.state = settings.times == s.times ? .on : .off
+        }
+        menu.addItem(withTitle: "Size", action: nil, keyEquivalent: "").submenu = sizes
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit My Cat Cursor", action: #selector(NSApplication.terminate), keyEquivalent: "q")
     }
 
     @objc private func toggle() { settings.on.toggle() }
+    @objc private func resize(_ choice: NSMenuItem) { settings.times = Settings.sizes[choice.tag].times }
 
     @objc private func openSettings() {
         if window == nil {
@@ -76,6 +84,8 @@ if args.count > 2, args[1] == "--sheet" {
     try Sheet.hitting().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--following" {
     try Sheet.following().write(to: URL(fileURLWithPath: args[2]))
+} else if args.count > 2, args[1] == "--dashing" {
+    try Sheet.dashing().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--creeping" {
     try Sheet.creeping().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 3, args[1] == "--icon", let side = Int(args[2]) {

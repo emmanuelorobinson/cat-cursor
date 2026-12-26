@@ -238,4 +238,38 @@ extension Pose {
         p.shadow = 42
         return p
     }
+
+    /// Flat out: she flies stretched right out, gathers her feet under her, and is off again.
+    static func leap(_ phase: Double) -> Pose {
+        let u = (1 - cos(phase)) / 2
+        var p = Pose()
+        p.hip = lerp(Vec(29, 29), Vec(15, 33), u); p.hipR = lerp(9.5, 12, u)
+        p.chest = lerp(Vec(-15, 29), Vec(-5, 27), u); p.chestR = lerp(10.5, 12, u)
+        p.head = lerp(Vec(-33, 44), Vec(-20, 48), u); p.tilt = lerp(0.08, -0.04, u)
+        let out = [Leg(-19, 24, -52, 23), Leg(-14, 22, -46, 15), Leg(29, 24, 60, 17), Leg(34, 25, 66, 25)]
+        let tuck = [Leg(-9, 21, 9, 9), Leg(-3, 21, 15, 6), Leg(12, 26, -12, 6), Leg(18, 26, -5, 10)]
+        for i in 0..<4 {
+            p.legs[i].top = lerp(out[i].top, tuck[i].top, u)
+            p.legs[i].foot = lerp(out[i].foot, tuck[i].foot, u)
+        }
+        // It starts at her rump, wherever that has got to.
+        let rump = p.hip + Vec(p.hipR - 4, 3)
+        p.tail = [rump, rump + Vec(14, 3), rump + Vec(26, lerp(6, 14, u)), rump + Vec(40, lerp(6, 24, u))]
+        // Ears back in the wind.
+        p.ears = 0.72; p.curl = 4; p.crease = 0.4
+        p.lift = 13 * (1 - u); p.shadow = lerp(46, 34, u)
+        return p
+    }
+
+    /// Heels dug in: front legs braced, sitting back against her own speed, tail thrown forward.
+    static let skid: Pose = {
+        var p = Pose()
+        p.hip = Vec(17, 19); p.hipR = 14
+        p.chest = Vec(-2, 27); p.chestR = 13
+        p.head = Vec(-8, 54); p.tilt = -0.16
+        p.legs = [Leg(-7, 22, -29, 6), Leg(1, 21, -22, 5), Leg(14, 15, 1, 5), Leg(22, 15, 9, 5)]
+        p.tail = [Vec(27, 25), Vec(39, 38), Vec(37, 62), Vec(20, 80)]
+        p.ears = 0.88; p.shadow = 42
+        return p
+    }()
 }

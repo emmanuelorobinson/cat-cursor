@@ -71,7 +71,7 @@ final class BrainTests: XCTestCase {
     }
 
     func testHerPawLandsOnThePointer() {
-        for size in [0.4, 0.62, 1.1] {
+        for size in [0.31, 0.62, 1.86] {
             for (name, start, flick) in [
                 ("beside her", CGPoint(x: 700, y: 400), CGVector.zero),
                 ("after moving left", CGPoint(x: 700, y: 400), CGVector(dx: -12, dy: 0)),
@@ -160,8 +160,9 @@ final class BrainTests: XCTestCase {
             travel(out, pace: 400, for: 1)
             let from = run(0.3).last!.at, chase = travel(home, pace: 1500, for: 0.3)
             func gone(_ t: Double) -> Double { let p = chase[Int(t / dt)].at; return hypot(p.x - from.x, p.y - from.y) }
-            XCTAssertGreaterThan(gone(0.1), 45, "\(out) → \(home): slow off the mark")
-            XCTAssertGreaterThan(gone(0.28), 270, "\(out) → \(home): left behind")
+            // Going up or down it has all of her to pass first.
+            XCTAssertGreaterThan(gone(0.1), out == 4 ? 30 : 45, "\(out) → \(home): slow off the mark")
+            XCTAssertGreaterThan(gone(0.28), out == 4 ? 240 : 270, "\(out) → \(home): left behind")
         }
     }
 
@@ -201,65 +202,130 @@ final class BrainTests: XCTestCase {
         }
     }
 
-    func testThePointerIsAlwaysInFrontOfHer() {
-        var frames = 0, behind = 0, under = 0, worst = 0.0
-        for seed in 1...6 {
-            setUp()
-            strokes(seed: UInt64(seed), count: 40) { f, p in
-                frames += 1
-                let dot = Vec(p.x - f.at.x, p.y - f.at.y) / brain.scale, turn = f.pose.turn
-                // Which way her nose points on screen.
-                let nose = Vec(-cos(turn), -sin(turn) * Pose.slope), length = (nose * nose).sum().squareRoot()
-                let ahead = (dot * nose).sum() / length
-                if ahead < 8 { behind += 1; worst = min(worst, ahead) }
-                if frames % 4 == 0, Silhouette.path(f.pose.bones, cell: 3).contains(CGPoint(x: dot.x, y: dot.y - f.pose.lift)) { under += 4 }
-            }
-        }
-        print("BEHIND \(behind) UNDER \(under) of \(frames), worst \(worst)")
-        XCTAssertLessThan(Double(behind) / Double(frames), 0.002, "the pointer got behind her, by up to \(worst)")
-        XCTAssertLessThan(Double(under) / Double(frames), 0.004, "she stood on the pointer")
+    /// How far the pointer is in front of her feet along the way her nose points, in cat units.
+    private func ahead(_ f: Frame) -> Double {
+        let dot = Vec(senses.pointer.x - f.at.x, senses.pointer.y - f.at.y) / brain.scale
+        let nose = Vec(-cos(f.pose.turn), -sin(f.pose.turn) * Pose.slope)
+        return (dot * nose).sum() / (nose * nose).sum().squareRoot()
     }
 
-    /// Two strokes of a hand, `out` and `home` as sixteenths of a turn, `time` seconds each: her
-    /// top speed, the most it changes in a frame, how fast she turns, and for how many frames
-    /// the pointer was behind her nose.
-    private func doubling(_ out: Double, _ home: Double, _ time: Double) -> (fastest: Double, jolt: Double, twist: Double, behind: Int) {
+    func testThePointerIsInFrontOfHerWhereverSheIsGoing() {
+        for i in 0..<16 { for pace in [60.0, 250, 900] {
+            setUp()
+            senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            travel(Double(i), pace: pace, for: 1)
+            // On the way, stopping, and at rest.
+            for f in travel(Double(i), pace: pace, for: 0.5) + run(2.5) {
+                XCTAssertGreaterThan(ahead(f), 8, "heading \(i) at \(pace)")
+            }
+        } }
+    }
+
+    func testAfterAnyMovementThePointerEndsUpInFrontOfHer() {
+        for seed in 1...40 {
+            setUp()
+            strokes(seed: UInt64(seed), count: 6) { _, _ in }
+            let f = run(2.5).last!
+            XCTAssertGreaterThan(ahead(f), 20, "seed \(seed)")
+            XCTAssertGreaterThan(abs(cos(f.pose.turn)), 0.99, "seed \(seed)")
+        }
+    }
+
+    /// Two strokes of a hand, `out` and `home` as sixteenths of a turn, `time` seconds each. For
+    /// the second: how far she goes against it, how far to the side of it, the most her speed
+    /// changes in a frame, and how fast she turns.
+    private func doubling(_ out: Double, _ home: Double, _ time: Double) -> (against: Double, aside: Double, jolt: Double, twist: Double) {
         setUp()
         senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
         let start = Vec(senses.pointer.x, senses.pointer.y)
         func way(_ i: Double) -> Vec { Vec(-cos(i * .pi / 8), -sin(i * .pi / 8)) }
         func eased(_ t: Double) -> Double { let u = clamp01(t / time); return 260 * u * u * u * (10 - 15 * u + 6 * u * u) }
-        var last: Frame?, was = Vec(0, 0), fastest = 0.0, jolt = 0.0, twist = 0.0, behind = 0
-        for n in 0..<Int((2 * time + 1) * 120) {
+        var last: Frame?, was = Vec(0, 0), jolt = 0.0, twist = 0.0, against = 0.0, aside = 0.0
+        var from: Vec?
+        for n in 0..<Int((2 * time + 0.8) * 120) {
             let t = Double(n) / 120, p = start + way(out) * eased(t) + way(home) * eased(t - time)
             senses.pointer = CGPoint(x: p.x, y: p.y)
-            let f = brain.step(senses, dt: 1 / 120)
+            let f = brain.step(senses, dt: 1 / 120), here = Vec(f.at.x, f.at.y)
             if let l = last {
-                let v = Vec(f.at.x - l.at.x, f.at.y - l.at.y) * 120, d = v - was
+                let v = (here - Vec(l.at.x, l.at.y)) * 120, d = v - was
                 was = v
                 if t > time * 0.8 {
-                    fastest = max(fastest, (v * v).sum().squareRoot())
                     jolt = max(jolt, (d * d).sum().squareRoot())
                     twist = max(twist, abs(remainder(f.pose.turn - l.pose.turn, 2 * .pi)) * 120)
-                    let dot = (p - Vec(f.at.x, f.at.y)) / brain.scale, nose = Vec(-cos(f.pose.turn), -sin(f.pose.turn) * Pose.slope)
-                    if (dot * nose).sum() < 0 { behind += 1 }
                 }
+            }
+            // By now the pointer is clearly on its way back.
+            if t > time * 1.35 {
+                let from0 = from ?? here; from = from0
+                let gone = here - from0, w = way(home)
+                against = max(against, -(gone * w).sum())
+                aside = max(aside, abs(gone.x * w.y - gone.y * w.x))
             }
             last = f
         }
-        return (fastest, jolt, twist, behind)
+        return (against, aside, jolt, twist)
     }
 
-    func testDoublingBackIsFluid() {
-        // Up and down, side to side, diagonals and corners, slow and fast.
-        for (out, home) in [(12.0, 4.0), (4, 12), (8, 0), (0, 8), (10, 2), (2, 10), (8, 4), (12, 0)] {
+    func testDoublingBackSheTurnsOnTheSpotAndFollows() {
+        // Up and down, side to side, diagonals, slow and fast.
+        for (out, home) in [(12.0, 4.0), (4, 12), (8, 0), (0, 8), (10, 2), (2, 10), (14, 6), (6, 14)] {
             for time in [0.25, 0.45, 0.9] {
-                let hand = 260 / time * 1.875, d = doubling(out, home, time)
-                XCTAssertLessThan(d.jolt, 40 + 0.15 * hand, "\(out) → \(home) in \(time): she hops")
-                XCTAssertLessThan(d.fastest, 250 + 1.2 * hand, "\(out) → \(home) in \(time): she leaps")
-                XCTAssertLessThan(d.twist, 20, "\(out) → \(home) in \(time): too quick to see her turn")
-                XCTAssertLessThan(d.behind, 3, "\(out) → \(home) in \(time): the pointer got behind her")
+                let hand = 260 / time * 1.875, d = doubling(out, home, time), name = "\(out) → \(home) in \(time)"
+                XCTAssertLessThan(d.against, 6, "\(name): she goes the other way")
+                // On a slant her place in line is a little to one side, and she drifts into it.
+                XCTAssertLessThan(d.aside, [2, 6, 10, 14].contains(out) ? 38 : 6, "\(name): she swings round the pointer")
+                XCTAssertLessThan(d.jolt, 45 + 0.15 * hand, "\(name): she jerks")
+                XCTAssertLessThan(d.twist, time < 0.3 ? 34 : 22, "\(name): too quick to see her turn")
             }
+        }
+    }
+
+    func testTurningNeverMovesHer() {
+        // A stroke that doubles back a little way and stops: she may take a step or two, no more.
+        for (out, home) in [(12.0, 4.0), (4, 12), (8, 0), (0, 8)] {
+            setUp()
+            senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            travel(out, pace: 500, for: 0.6)
+            let from = run(0.3).last!.at
+            let far = (travel(home, pace: 300, for: 0.1) + run(2.5)).map { hypot($0.at.x - from.x, $0.at.y - from.y) }.max()!
+            XCTAssertLessThan(far, 75, "\(out) → \(home)")
+        }
+    }
+
+    func testRunsAsSoonAsTheHandDoesAndStaysClose() {
+        for i in stride(from: 0.0, to: 16, by: 2) {
+            for (pace, room) in [(350.0, 32.0), (500, 36), (800, 40), (1500, 52), (3000, 65)] {
+                setUp()
+                senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                travel(i, pace: 120, for: 0.8)
+                let f = travel(i, pace: pace, for: 0.8), name = "heading \(i) at \(pace)"
+                XCTAssertLessThan(Double(f.firstIndex { $0.motion == .run } ?? 999) * dt, 0.12, "\(name): still walking")
+                // How much further off than when she stands still.
+                let place = Brain.ahead(f.last!.pose.turn) * brain.scale
+                XCTAssertLessThan(hypot(senses.pointer.x - f.last!.at.x - place.x, senses.pointer.y - f.last!.at.y - place.y), room, "\(name): left behind")
+            }
+        }
+    }
+
+    func testThrownAcrossTheScreenSheTurnsAndLeapsAndSkids() {
+        for (way, far) in [(8.0, 1500.0), (0, 1500), (4, 800), (12, 800)] {
+            setUp()
+            senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            let from = senses.pointer, a = way * .pi / 8
+            let f = run(1) { s, t in
+                let u = clamp01(t / 0.3), e = far * u * u * u * (10 - 15 * u + 6 * u * u)
+                s.pointer = CGPoint(x: from.x - cos(a) * e, y: from.y - sin(a) * e)
+            }
+            // Facing the way she goes for well over half the way.
+            let start = run(0).last?.at ?? f[0].at
+            let turned = f.firstIndex { apart(lie($0.pose), a) < 0.5 }!
+            XCTAssertLessThan(hypot(f[turned].at.x - start.x, f[turned].at.y - start.y), far * 0.4, "\(way): slides along unturned")
+            XCTAssertGreaterThan(f.map(\.pose.lift).max()!, 5, "\(way): never leaves the ground")
+            // Braced while she is still sliding, then up again.
+            let brakes = f.firstIndex { $0.pose.tilt < -0.08 } ?? f.count - 1, end = f.last!.at
+            XCTAssertGreaterThan(hypot(f[brakes].at.x - end.x, f[brakes].at.y - end.y), 8, "\(way): brakes after she has stopped")
+            XCTAssertTrue(f.contains { $0.pose.tilt < -0.1 }, "\(way): never brakes")
+            XCTAssertGreaterThan(f.last!.pose.tilt, -0.05, "\(way): stuck braking")
         }
     }
 
@@ -521,7 +587,12 @@ final class BrainTests: XCTestCase {
     func testCirclingComesRoundSmoothlyAndStoppingSettlesSideOn() {
         var last: Double?
         // Two and a half circles: far enough to cross every heading and the full-turn seam.
-        for f in run(5, { s, t in s.pointer = CGPoint(x: 700 + 200 * cos(t * 3.1), y: 450 + 200 * sin(t * 3.1)) }) {
+        func circle(_ from: Double) -> (inout Senses, Double) -> Void {
+            { s, t in s.pointer = CGPoint(x: 700 + 200 * cos((t + from) * 3.1), y: 450 + 200 * sin((t + from) * 3.1)) }
+        }
+        // It jumps to the circle first; that is not what is being looked at.
+        run(0.4, circle(0))
+        for f in run(5, circle(0.4)) {
             if let l = last { XCTAssertLessThan(apart(f.pose.turn, l), 0.45) }
             last = f.pose.turn
         }

@@ -81,9 +81,15 @@ final class Overlay: NSObject {
     }
 
     private func raise() {
-        dotPane.orderFrontRegardless(); catPane.orderFrontRegardless()
+        stack()
         Layer.add([dotPane, catPane])
     }
+
+    /// The dot shows even as it crosses her, except while her paws are on it.
+    private func stack() {
+        for pane in pawsOn ? [dotPane, catPane] : [catPane, dotPane] { pane.orderFrontRegardless() }
+    }
+    private var pawsOn = false
 
     /// Bring the windows in line with the settings.
     func apply() {
@@ -168,6 +174,7 @@ final class Overlay: NSObject {
         func snap(_ v: Double) -> Double { (v * k).rounded() / k }
         dotPane.setFrameOrigin(NSPoint(x: snap(senses.pointer.x - dotSize / 2), y: snap(senses.pointer.y - dotSize / 2)))
         catPane.setFrameOrigin(NSPoint(x: snap(frame.at.x + Painter.window.minX * settings.size), y: snap(frame.at.y + Painter.window.minY * settings.size)))
+        if pawsOn != (frame.striking || frame.yarn != nil) { pawsOn.toggle(); stack() }
         if dotChanged { dotView.needsDisplay = true }
         // A smack is over in a few frames, so it gets all of them.
         if now - lastPaint > 1.0 / 70 || frame.striking { lastPaint = now; catView.needsDisplay = true }

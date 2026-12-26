@@ -27,7 +27,7 @@ public enum Painter {
     public static let bounds = CGRect(x: -84, y: -40, width: 168, height: 190)
 
     /// The same with room for a flying smack at a dot she has not caught up with.
-    public static let window = CGRect(x: -104, y: -86, width: 208, height: 244)
+    public static let window = CGRect(x: -104, y: -86, width: 208, height: 252)
 
     /// The part of that she needs side-on, for stills and previews.
     public static let sideOn = CGRect(x: -84, y: -16, width: 168, height: 156)

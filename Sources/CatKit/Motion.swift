@@ -43,6 +43,8 @@ public struct Drive {
     /// How far she is from a walk (0) to a run (1), and how long her steps are. Left out,
     /// each motion shows itself at full stretch.
     public var pace: Double?, step: Double?
+    /// Flat out, 0...1: a run becomes leaps. And digging her heels in to stop.
+    public var dash = 0.0, brake = 0.0
     /// 1 while she steps backwards to get out of her own way.
     public var back = 0.0
     /// Where the pointer is from her head, −1...1.
@@ -70,7 +72,7 @@ extension Pose {
         var p: Pose
         switch motion {
         case .stand:
-            p = .stand
+            p = .mix(.stand, .skid, drive.brake)
             p.look = drive.look
         case .sit:
             p = .sit
@@ -93,6 +95,7 @@ extension Pose {
         case .walk, .run:
             // Standing, walking and running are one movement, mixed by how fast she goes.
             p = .mix(.mix(.stand, .walk(drive.gait), clamp01(drive.step ?? 1)), .run(drive.gait), clamp01(drive.pace ?? (motion == .run ? 1 : 0)))
+            p = .mix(.mix(p, .leap(drive.gait), drive.dash), .skid, drive.brake)
             // Backing up she sits into it, head drawn in and tail down for balance, eyes on you.
             let k = drive.back
             p.hip += Vec(1.5, -4.5) * k; p.chest += Vec(1.5, 1) * k
