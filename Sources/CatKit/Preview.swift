@@ -167,6 +167,35 @@ public extension Sheet {
         return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
     }
 
+    /// Following the pointer along a wandering path with sharp reversals, dot and all.
+    static func following(scale: Double = 1.0) -> Data {
+        let cols = 14, rows = 7, cw = 180 * scale, ch = 190 * scale
+        let c = CGContext(data: nil, width: Int(cw) * cols, height: Int(ch) * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(hex(0xE9E9E9)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+        // A row each: left then right, right then left, up then down, down then up, two diagonals, a circle.
+        let ways: [(Double, Double)] = [(0, .pi), (.pi, 0), (1.5 * .pi, 0.5 * .pi), (0.5 * .pi, 1.5 * .pi), (0.25 * .pi, 1.25 * .pi), (1.75 * .pi, 0.75 * .pi), (0, 0)]
+        for (row, way) in ways.enumerated() {
+            var brain = Brain(), s = Senses()
+            s.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            for n in 0..<(60 + cols * 4) {
+                let t = Double(n) / 60, turn = 1.0 + 0.13
+                // Out, easing to a stop, and back again.
+                let a = row == 6 ? t * 5 : t < turn ? way.0 : way.1, pace = row == 6 ? 700 : 900 * min(1, abs(t - turn) / 0.12)
+                s.pointer.x -= cos(a) * pace / 60; s.pointer.y -= sin(a) * pace / 60
+                let f = brain.step(s, dt: 1 / 60)
+                guard n >= 60, n % 4 == 0 else { continue }
+                c.saveGState()
+                c.translateBy(x: (Double((n - 60) / 4) + 0.5) * cw, y: Double(c.height) - Double(row + 1) * ch + 60 * scale)
+                c.scaleBy(x: scale, y: scale)
+                Painter.target(in: c, coat: .all[0], at: Vec(s.pointer.x - f.at.x, s.pointer.y - f.at.y) / brain.scale)
+                Painter.draw(f.pose, coat: .all[0], clock: 1, in: c, cell: 1.2)
+                c.restoreGState()
+            }
+        }
+        return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+    }
+
     /// The mouse creeping along four diagonals in whole pixels, a row each, from standing.
     static func creeping(pace: Double = 14, scale: Double = 1.3) -> Data {
         let b = Painter.bounds, cols = 12, cw = b.width * scale * 0.72, ch = b.height * scale * 0.82

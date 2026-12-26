@@ -74,6 +74,8 @@ if args.count > 2, args[1] == "--sheet" {
     try Sheet.headings().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--hitting" {
     try Sheet.hitting().write(to: URL(fileURLWithPath: args[2]))
+} else if args.count > 2, args[1] == "--following" {
+    try Sheet.following().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--creeping" {
     try Sheet.creeping().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 3, args[1] == "--icon", let side = Int(args[2]) {

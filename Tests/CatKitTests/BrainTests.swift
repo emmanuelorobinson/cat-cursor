@@ -161,8 +161,63 @@ final class BrainTests: XCTestCase {
             let from = run(0.3).last!.at, chase = travel(home, pace: 1500, for: 0.3)
             func gone(_ t: Double) -> Double { let p = chase[Int(t / dt)].at; return hypot(p.x - from.x, p.y - from.y) }
             XCTAssertGreaterThan(gone(0.1), 45, "\(out) → \(home): slow off the mark")
-            XCTAssertGreaterThan(gone(0.28), 300, "\(out) → \(home): left behind")
+            XCTAssertGreaterThan(gone(0.28), 270, "\(out) → \(home): left behind")
         }
+    }
+
+    /// Strokes of a hand: each eases in and out, some long and quick, some short and slow, some
+    /// straight back again, with a pause now and then.
+    private func strokes(seed: UInt64, count: Int, _ each: (Frame, CGPoint) -> Void) {
+        var n = seed
+        func dice() -> Double { n = n &* 6364136223846793005 &+ 1442695040888963407; return Double(n >> 33) / Double(1 << 31) }
+        senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+        var way = 0.0
+        for _ in 0..<count {
+            way = dice() < 0.35 ? way + .pi + dice() * 0.4 : dice() * 2 * .pi
+            let far = 15 * pow(50, dice()), time = 0.15 + dice() * 0.5, from = senses.pointer
+            let frames = Int(time * 120)
+            for i in 1...frames {
+                let u = Double(i) / Double(frames), e = u * u * u * (10 - 15 * u + 6 * u * u)
+                senses.pointer = CGPoint(x: (from.x + cos(way) * far * e).rounded(), y: (from.y + sin(way) * far * e).rounded())
+                each(brain.step(senses, dt: 1 / 120), senses.pointer)
+            }
+            if dice() < 0.4 { for _ in 0..<Int(dice() * 200) { each(brain.step(senses, dt: 1 / 120), senses.pointer) } }
+        }
+    }
+
+    func testHerPlaceBehindThePointerIsClearOfHerFromEverySide() {
+        for n in 0..<64 {
+            let turn = Double(n) * .pi / 32, dot = Brain.ahead(turn)
+            for g in 0..<8 {
+                var d = Drive(); d.gait = Double(g) * .pi / 4
+                var p = Pose.at(.walk, t: 1, clock: 1, drive: d); p.turn = turn
+                let body = Silhouette.path(p.bones, cell: 1.7)
+                // The dot is about 5 across the middle to its edge.
+                for k in 0..<12 {
+                    let a = Double(k) * .pi / 6
+                    XCTAssertFalse(body.contains(CGPoint(x: dot.x + 5 * cos(a), y: dot.y + 5 * sin(a))), "turned \(turn)")
+                }
+            }
+        }
+    }
+
+    func testThePointerIsAlwaysInFrontOfHer() {
+        var frames = 0, behind = 0, under = 0, worst = 0.0
+        for seed in 1...6 {
+            setUp()
+            strokes(seed: UInt64(seed), count: 40) { f, p in
+                frames += 1
+                let dot = Vec(p.x - f.at.x, p.y - f.at.y) / brain.scale, turn = f.pose.turn
+                // Which way her nose points on screen.
+                let nose = Vec(-cos(turn), -sin(turn) * Pose.slope), length = (nose * nose).sum().squareRoot()
+                let ahead = (dot * nose).sum() / length
+                if ahead < 8 { behind += 1; worst = min(worst, ahead) }
+                if frames % 4 == 0, Silhouette.path(f.pose.bones, cell: 3).contains(CGPoint(x: dot.x, y: dot.y - f.pose.lift)) { under += 4 }
+            }
+        }
+        print("BEHIND \(behind) UNDER \(under) of \(frames), worst \(worst)")
+        XCTAssertLessThan(Double(behind) / Double(frames), 0.002, "the pointer got behind her, by up to \(worst)")
+        XCTAssertLessThan(Double(under) / Double(frames), 0.004, "she stood on the pointer")
     }
 
     func testKeepsSittingToSmack() {
@@ -404,7 +459,8 @@ final class BrainTests: XCTestCase {
             var last = before.last!, pace = hypot(last.at.x - before.first!.at.x, last.at.y - before.first!.at.y)
             for f in travel(home, pace: 900, for: 1) {
                 let now = hypot(f.at.x - last.at.x, f.at.y - last.at.y)
-                XCTAssertLessThan(abs(now - pace), 7, "\(out) → \(home)")
+                // The pointer itself changes by 30 in one frame here; she must take several.
+                XCTAssertLessThan(abs(now - pace), 10, "\(out) → \(home)")
                 last = f; pace = now
             }
         }

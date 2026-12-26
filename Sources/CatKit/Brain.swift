@@ -65,8 +65,7 @@ public struct Brain {
     private var drive = Drive()
     private var at: CGPoint?
     private var pointer = CGPoint.zero
-    /// 1 when she stands right of the pointer, facing left as drawn.
-    private var heading = 1.0
+    private var screen = CGRect.zero
     /// Radians, as `Pose.turn`: 0 faces left, π faces right.
     private var facing = Spring(0)
     /// Where that is going, the way round already chosen.
@@ -76,8 +75,9 @@ public struct Brain {
     /// How far from a walk to a run she is, and how long her steps are, 0...1.
     private var pace = Spring(0), step = Spring(0)
     private var x = Spring(0), y = Spring(0)
-    /// Where the pointer is leading her, leaving out which side of it she stands on: crossing
-    /// over must not bend her off course.
+    /// `ahead` in the last frame.
+    private var stood = Brain.ahead(0)
+    /// The pointer without the jitter of whole pixels: closer behind it the faster it goes.
     private var leadX = Spring(0), leadY = Spring(0)
     /// Taking a few steps backwards before turning round: since when, and whether she has
     /// already done it for this change of direction.
@@ -135,7 +135,7 @@ public struct Brain {
         if first { pointer = s.pointer; tow = pointer; mark = pointer }
         let dx = s.pointer.x - pointer.x, dy = s.pointer.y - pointer.y
         let moved = hypot(dx, dy)
-        pointer = s.pointer
+        pointer = s.pointer; screen = s.screen
         // Judged by ground covered, not by the frame: slow movement is still movement.
         let crept = hypot(pointer.x - mark.x, pointer.y - mark.y) > 1.4
         if crept { mark = pointer; markedAt = clock }
@@ -168,9 +168,7 @@ public struct Brain {
         drive.pace = pace.value; drive.step = step.value
         let goal = face(motion, dt: dt)
         smack.advance(clock: clock)
-        // She hits from any side, but not behind her own back: only then does she whip round.
-        let behind = !smack.isOver && cos(facing.value) * (s.pointer.x < at!.x ? 1 : -1) < -0.2
-        facing.reach(goal, behind ? 34 : lerp(15, 19, span(rush, 400, 1500)), dt)
+        facing.reach(goal, lerp(15, 17, span(rush, 400, 1500)), dt)
         yarn.reach(motion == .drag ? 1 : 0, 18, dt)
         let side = cos(facing.value)
         let settled = abs(facing.value - goal) < 0.01
@@ -199,9 +197,10 @@ public struct Brain {
 
     /// The turn to head for: along her path while she travels, side-on once she has stopped.
     private mutating func face(_ motion: Motion, dt: Double) -> Double {
-        if [.walk, .run, .drag].contains(motion), creeping || hypot(x.speed, y.speed) > 60 * scale {
-            // Slowly, along the string; fast, along the smoothed path she is actually following.
-            let slow = creeping ? Vec(pointer.x - tow.x, pointer.y - tow.y) : Vec(x.speed, y.speed)
+        // The pointer's path, never her own: she also moves when she only swings round it.
+        if [.walk, .run, .drag].contains(motion), creeping {
+            // Slowly, along the string; fast, along the smoothed path.
+            let slow = Vec(pointer.x - tow.x, pointer.y - tow.y)
             let led = span(hypot(leadX.speed, leadY.speed), 90 * scale, 300 * scale)
             let v = Self.unit(lerp(Self.unit(slow), Self.unit(Vec(leadX.speed, leadY.speed)), led))
             var way = course?.way ?? v
@@ -216,8 +215,8 @@ public struct Brain {
         if let c = course, clock - c.at > 0.9 || action != nil { course = nil }
         if backing != nil { return aim }
         // Clicking away on one spot, she stays as she is. Only a real pause settles her side-on.
-        if course == nil, action == nil, clock - busyAt < 1.2 { return aim }
-        let goal = course.map { Heading.turn(along: $0.way) } ?? (heading > 0 ? 0 : .pi)
+        if course == nil, action == nil, clock - busyAt < 1.2, fitting(aim) == aim { return aim }
+        let goal = fitting(course.map { Heading.turn(along: $0.way) } ?? side)
 
         let full = 2 * Double.pi
         // On the move, no turning right round until she has stepped back.
@@ -281,40 +280,78 @@ public struct Brain {
         if let since = backing, clock - since > lerp(0.6, 0.32, span(speed, 20 * scale, 90 * scale)) { backing = nil; backed = true }
     }
 
-    /// Follows the pointer, stopping just short so the dot is at her feet. Returns the distance left.
+    /// Where the pointer belongs, from between her feet in cat units, when she is turned by
+    /// `turn`: just in front of her, clear of her outline from every side. Walking away that is
+    /// above her ears.
+    static func ahead(_ turn: Double) -> Vec {
+        let c = cos(turn), s = sin(turn), up = max(0, -s), down = max(0, s)
+        return Vec(-34 * c - 30 * c * up, -3 - 27 * down + 111 * pow(up, 1.2))
+    }
+
+    /// Side-on, the way she is already more or less facing, unless the screen ends there.
+    private var side: Double {
+        let room = 65 * scale
+        if pointer.x + room > screen.maxX { return .pi }
+        if pointer.x - room < screen.minX { return 0 }
+        return cos(facing.value) < -1e-6 ? .pi : 0
+    }
+
+    /// `turn`, or side-on where the edge of the screen leaves no room for her to stand like that.
+    private func fitting(_ turn: Double) -> Double {
+        let feet = pointer.y - Self.ahead(turn).y * scale
+        return feet + 60 * scale > screen.maxY && sin(turn) > 0.2 || feet < screen.minY - 6 * scale && sin(turn) < -0.2 ? side : turn
+    }
+
+    /// Follows the pointer so that it is always just in front of her, whichever way she faces.
+    /// Returns the distance left.
     private mutating func travel(_ s: Senses, dt: Double, snap: Bool) -> Double {
-        let reach = 34 * scale, tall = 98 * scale
-        let here = at ?? CGPoint(x: s.pointer.x + reach, y: s.pointer.y)
+        let tall = 98 * scale
+        let front = Self.ahead(facing.value)
+        var goal = CGPoint(x: s.pointer.x - front.x * scale, y: s.pointer.y - front.y * scale)
+        // Under the top of the screen the pointer is up by her face: a little further off.
+        let low = max(0, goal.y - (s.screen.maxY - tall))
+        goal.y -= low
+        goal.x += (cos(facing.value) < 0 ? -1 : 1) * 10 * scale * span(low, 0, 40 * scale)
+        let here = at ?? goal
         let rolling = clock - scrolledAt < 0.35
         let locked = action.map { [.dizzy, .purr].contains($0.motion) } ?? false
-        if !locked {
-            let off = s.pointer.x - here.x
-            if off < -10 * scale { heading = 1 } else if off > 10 * scale { heading = -1 }
-        }
-        // Keep all of her on this screen.
-        if s.pointer.x + heading * reach * 1.9 > s.screen.maxX { heading = -1 }
-        if s.pointer.x + heading * reach * 1.9 < s.screen.minX { heading = 1 }
-        var goal = CGPoint(x: s.pointer.x + heading * reach, y: s.pointer.y + 3 * scale)
-        goal.y = min(goal.y, s.screen.maxY - tall)
 
         var gap = hypot(goal.x - here.x, goal.y - here.y)
         if locked {
             // Too dizzy to follow, unless the pointer has really gone.
-            if gap > 260 { action = nil } else { x.speed = 0; y.speed = 0; return 0 }
+            if gap > 260 { action = nil } else {
+                x.speed = 0; y.speed = 0; stood = front
+                leadX = Spring(s.pointer.x); leadY = Spring(s.pointer.y)
+                return 0
+            }
         }
-        if snap || gap > 4000 { 
+        if snap || gap > 4000 {
+            stood = front
             at = goal; x = Spring(goal.x); y = Spring(goal.y); speed = 0
             leadX = Spring(s.pointer.x); leadY = Spring(s.pointer.y)
             return 0
         }
+
+        // Leaving her behind, the pointer may run ahead and she chases. Any other way would put
+        // it beside or behind her, so she is carried along with it while she comes round.
+        let was = Vec(leadX.value, leadY.value), sharp = 45 + rush * 0.35
+        leadX.reach(s.pointer.x, sharp, dt); leadY.reach(s.pointer.y, sharp, dt)
+        let moved = Vec(leadX.value, leadY.value) - was
+        let nose = Self.unit(Vec(-cos(facing.value), -sin(facing.value) * Pose.slope))
+        let along = (moved * nose).sum(), across = moved - nose * along
+        let spare = (Vec(goal.x - x.value, goal.y - y.value) * nose).sum()
+        let carried = across + nose * min(0, along) * (1 - span(spare, 0, 30 * scale))
+        x.value += carried.x; y.value += carried.y
+        // Coming round, she swings about the pointer instead of cutting across it.
+        let swing = (front - stood) * scale * 0.7
+        stood = front
+        x.value -= swing.x; y.value -= swing.y
+
+        let string = CGVector(dx: pointer.x - tow.x, dy: pointer.y - tow.y)
+        backUp(toward: hypot(leadX.speed, leadY.speed) > 60 * scale ? CGVector(dx: leadX.speed, dy: leadY.speed)
+            : creeping && hypot(string.dx, string.dy) > 4 ? string : nil, dt: dt)
         // Clicked before she has caught up, she springs the rest of the way.
         let eager = !smack.isOver ? 160 : rolling ? 26.0 : lerp(20, 36, span(rush, 250, 1500))
-        leadX.reach(s.pointer.x, eager, dt); leadY.reach(s.pointer.y, eager, dt)
-        let going = hypot(x.speed, y.speed) > 60 * scale
-        let string = CGVector(dx: pointer.x - tow.x, dy: pointer.y - tow.y)
-        backUp(toward: gap > 8 * scale ? CGVector(dx: goal.x - here.x, dy: goal.y - here.y)
-            : going ? CGVector(dx: x.speed, dy: y.speed)
-            : creeping && hypot(string.dx, string.dy) > 4 ? string : nil, dt: dt)
         x.reach(goal.x, eager, dt); y.reach(goal.y, eager, dt)
         let to = CGPoint(x: x.value, y: y.value)
         let went = hypot(to.x - here.x, to.y - here.y)
@@ -327,8 +364,8 @@ public struct Brain {
         step.reach(max(0.55, span(speed, 0, 130 * scale)), 20, dt)
         let stride = lerp(34 * max(0.55, step.value), 105, clamp01(pace.value)) * scale * reachSeen
         // Feet go the way she does: backwards while she still faces the old way.
-        let along = went < 1e-9 ? 1 : cos(atan2(-(to.y - here.y) / Pose.slope, -(to.x - here.x)) - facing.value)
-        drive.gait += min(went / stride, dt * (backing == nil ? 3.4 : 7)) * 2 * .pi * (along < 0 ? min(along, -0.5) : max(along, 0.5))
+        let forward = went < 1e-9 ? 1 : cos(atan2(-(to.y - here.y) / Pose.slope, -(to.x - here.x)) - facing.value)
+        drive.gait += min(went / stride, dt * (backing == nil ? 3.4 : 7)) * 2 * .pi * (forward < 0 ? min(forward, -0.5) : max(forward, 0.5))
         gap = hypot(goal.x - to.x, goal.y - to.y)
         return gap
     }

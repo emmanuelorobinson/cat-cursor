@@ -316,7 +316,7 @@ extension Pose {
         let on = max(s.paws.x, s.paws.y)
         // The dot is at her feet, except at the top of the screen, where she stands up for it,
         // and hops when even that is not enough.
-        let high = span(dot.y, 12, 48), way = dot.x < 0 ? 1.0 : -1.0
+        let high = span(dot.y, 44, 84), way = max(-1, min(1, -dot.x / 14))
         var p = self
         if high > 0 {
             var up = Pose.upright
@@ -353,6 +353,6 @@ extension Pose {
         let c = cos(spin), s = sin(spin)
         let to = Vec(q.x * c + q.y * s, q.y * c - q.x * s + pivot)
         let top = shoulder(i), arm = to - top, length = (arm * arm).sum().squareRoot()
-        return top + arm * min(1, 70 / max(1, length))
+        return top + arm * min(1, 78 / max(1, length))
     }
 }

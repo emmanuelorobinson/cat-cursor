@@ -27,7 +27,7 @@ public enum Painter {
     public static let bounds = CGRect(x: -84, y: -40, width: 168, height: 190)
 
     /// The same with room for a flying smack at a dot she has not caught up with.
-    public static let window = CGRect(x: -104, y: -74, width: 208, height: 232)
+    public static let window = CGRect(x: -104, y: -86, width: 208, height: 244)
 
     /// The part of that she needs side-on, for stills and previews.
     public static let sideOn = CGRect(x: -84, y: -16, width: 168, height: 156)
@@ -227,11 +227,11 @@ public enum Painter {
             }
         }
         if p.smack > 0.02 {
-            // Away from her arm, all round the rest of the dot.
-            let side = p.struck.x < 0 ? 1.0 : -1.0
-            for (i, degrees) in [146.0, 182, 218, 254, 290].enumerated() {
-                let a = degrees * .pi / 180, near = 10 + 10 * p.burst, long = (i % 2 == 0 ? 11 : 7.5) * (1 - 0.75 * p.burst)
-                let d = Vec(cos(a) * side, sin(a))
+            // On the far side of the dot from her.
+            let away = atan2(p.struck.y - 30, p.struck.x)
+            for i in 0..<5 {
+                let a = away + Double(i - 2) * 36 * .pi / 180, near = 10 + 10 * p.burst, long = (i % 2 == 0 ? 11 : 7.5) * (1 - 0.75 * p.burst)
+                let d = Vec(cos(a), sin(a))
                 c.move(to: pt(p.struck + d * near)); c.addLine(to: pt(p.struck + d * (near + long)))
                 outlined(c, hex(0x111111, p.smack), 2.6, p.smack)
             }
