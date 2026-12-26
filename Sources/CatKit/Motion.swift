@@ -320,7 +320,7 @@ extension Pose {
         var p = self
         if high > 0 {
             var up = Pose.upright
-            up.turn = turn; up.spin = spin; up.look = look
+            up.turn = turn; up.crane = crane; up.trail = trail; up.spin = spin; up.look = look
             p = .mix(self, up, high * on)
         }
         p.lift += max(0, min(26, dot.y - 74)) * on

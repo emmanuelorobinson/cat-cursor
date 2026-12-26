@@ -83,7 +83,7 @@ public enum Painter {
     /// Faint lines where one part of her passes in front of another.
     private static func pencil(_ p: Pose, _ coat: Coat, _ c: CGContext) {
         // Side-on only: they fade as she turns through the front.
-        let side = cos(p.turn), show = side * side
+        let side = cos(p.gaze), show = side * side
         let m = side < 0 ? -1.0 : 1.0
         if p.crease * show > 0.02 {
             c.setStrokeColor(hex(coat.line, min(1, p.crease * show))); c.setLineWidth(0.9)
@@ -126,7 +126,7 @@ public enum Painter {
     }
 
     private static func face(_ p: Pose, _ coat: Coat, _ c: CGContext) {
-        let side = cos(p.turn), tilt = p.tilt * side
+        let side = cos(p.gaze), tilt = p.tilt * side
         // Eyes sit on a ball: turning slides them across it, narrows them, and hides them behind.
         for angle in [p.yaw - 0.38, p.yaw + 0.38] {
             let front = cos(angle)

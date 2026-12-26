@@ -220,6 +220,49 @@ final class BrainTests: XCTestCase {
         XCTAssertLessThan(Double(under) / Double(frames), 0.004, "she stood on the pointer")
     }
 
+    /// Two strokes of a hand, `out` and `home` as sixteenths of a turn, `time` seconds each: her
+    /// top speed, the most it changes in a frame, how fast she turns, and for how many frames
+    /// the pointer was behind her nose.
+    private func doubling(_ out: Double, _ home: Double, _ time: Double) -> (fastest: Double, jolt: Double, twist: Double, behind: Int) {
+        setUp()
+        senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+        let start = Vec(senses.pointer.x, senses.pointer.y)
+        func way(_ i: Double) -> Vec { Vec(-cos(i * .pi / 8), -sin(i * .pi / 8)) }
+        func eased(_ t: Double) -> Double { let u = clamp01(t / time); return 260 * u * u * u * (10 - 15 * u + 6 * u * u) }
+        var last: Frame?, was = Vec(0, 0), fastest = 0.0, jolt = 0.0, twist = 0.0, behind = 0
+        for n in 0..<Int((2 * time + 1) * 120) {
+            let t = Double(n) / 120, p = start + way(out) * eased(t) + way(home) * eased(t - time)
+            senses.pointer = CGPoint(x: p.x, y: p.y)
+            let f = brain.step(senses, dt: 1 / 120)
+            if let l = last {
+                let v = Vec(f.at.x - l.at.x, f.at.y - l.at.y) * 120, d = v - was
+                was = v
+                if t > time * 0.8 {
+                    fastest = max(fastest, (v * v).sum().squareRoot())
+                    jolt = max(jolt, (d * d).sum().squareRoot())
+                    twist = max(twist, abs(remainder(f.pose.turn - l.pose.turn, 2 * .pi)) * 120)
+                    let dot = (p - Vec(f.at.x, f.at.y)) / brain.scale, nose = Vec(-cos(f.pose.turn), -sin(f.pose.turn) * Pose.slope)
+                    if (dot * nose).sum() < 0 { behind += 1 }
+                }
+            }
+            last = f
+        }
+        return (fastest, jolt, twist, behind)
+    }
+
+    func testDoublingBackIsFluid() {
+        // Up and down, side to side, diagonals and corners, slow and fast.
+        for (out, home) in [(12.0, 4.0), (4, 12), (8, 0), (0, 8), (10, 2), (2, 10), (8, 4), (12, 0)] {
+            for time in [0.25, 0.45, 0.9] {
+                let hand = 260 / time * 1.875, d = doubling(out, home, time)
+                XCTAssertLessThan(d.jolt, 40 + 0.15 * hand, "\(out) → \(home) in \(time): she hops")
+                XCTAssertLessThan(d.fastest, 250 + 1.2 * hand, "\(out) → \(home) in \(time): she leaps")
+                XCTAssertLessThan(d.twist, 20, "\(out) → \(home) in \(time): too quick to see her turn")
+                XCTAssertLessThan(d.behind, 3, "\(out) → \(home) in \(time): the pointer got behind her")
+            }
+        }
+    }
+
     func testKeepsSittingToSmack() {
         let sitting = run(2.5).last!
         XCTAssertEqual(sitting.motion, .sit)

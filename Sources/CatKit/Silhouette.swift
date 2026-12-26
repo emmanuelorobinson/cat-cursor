@@ -136,8 +136,16 @@ extension Pose {
     /// How much a step toward you moves down the screen: the sine of the camera's height.
     static let slope = 0.56
 
+    /// How far along her a bend has got: her shoulders go a little of the way with her head.
+    static let shoulders = 0.35, neck = 0.7
+    /// The way her face points.
+    var gaze: Double { turn + crane }
+
     /// A body point, `depth` toward you when she faces left. Side-on this is the flat drawing.
-    func seen(_ v: Vec, depth: Double = 0) -> Vec {
+    /// `bend` is how much of the crane of her neck it follows.
+    func seen(_ v: Vec, depth: Double = 0, bend: Double = 0) -> Vec { seen(v, depth: depth, at: turn + crane * bend) }
+
+    private func seen(_ v: Vec, depth: Double, at turn: Double) -> Vec {
         let c = cos(turn), s = sin(turn)
         let near = -v.x * s + depth * c * s * s
         return Vec(v.x * c + depth * s, v.y - near * Self.slope)
@@ -146,7 +154,7 @@ extension Pose {
     /// The head's own angle: 0 looks at you.
     var yaw: Double {
         let full = 2 * Double.pi, q = Self.threeQuarter
-        let a = turn - full * floor(turn / full)
+        let a = gaze - full * floor(gaze / full)
         return a <= .pi ? -q + 2 * q * a / .pi : q + (full - 2 * q) * (a - .pi) / .pi
     }
 
@@ -157,8 +165,9 @@ extension Pose {
 
     /// Head-local to body space, as seen. Walking away, her shoulders hide some of her neck.
     func onHead(_ x: Double, _ y: Double) -> Vec {
-        let a = tilt * cos(turn) + nod, c = cos(a), s = sin(a)
-        return seen(head) + sway * 1.4 + Vec(x * c - y * s, x * s + y * c - 11 * leaving)
+        let a = tilt * cos(gaze) + nod, c = cos(a), s = sin(a)
+        let hidden = max(0, -sin(turn + crane * Self.neck))
+        return seen(head, bend: Self.neck) + sway * 1.4 + Vec(x * c - y * s, x * s + y * c - 11 * hidden * hidden)
     }
 
     /// The middle of her tail, 0 at the rump to 1 at the tip. It curls to one side, which
@@ -168,20 +177,20 @@ extension Pose {
         // From behind, a tail held flat would only be a stub: she carries it up.
         let up = Vec(0, leaving * t * max(0, 74 - tail[3].y))
         return up + seen(tail[0] * (u * u * u) + tail[1] * (3 * u * u * t) + tail[2] * (3 * u * t * t) + tail[3] * (t * t * t),
-                    depth: curl * t * t)
+                    depth: curl * t * t, at: turn - trail * t * t)
     }
     static func tailRadius(_ t: Double) -> Double { lerp(4.8, 2.6, t) }
 
     /// Where front leg `i` leaves her body, as seen.
-    func shoulder(_ i: Int) -> Vec { seen(legs[i].top, depth: i == 0 ? -6.5 : 6.5) + sway }
+    func shoulder(_ i: Int) -> Vec { seen(legs[i].top, depth: i == 0 ? -6.5 : 6.5, bend: Self.shoulders) + sway }
 
     var bones: [Bone] {
         var out: [Bone] = []
-        let hip = seen(self.hip), chest = seen(self.chest) + sway
+        let hip = seen(self.hip), chest = seen(self.chest, bend: Self.shoulders) + sway
         // End-on you see how round she is, haunches most of all.
         let end = sin(turn) * sin(turn), hipR = self.hipR * (1 + 0.22 * end), chestR = self.chestR * (1 + 0.08 * end)
         out.append(Bone(a: hip, b: chest, ra: hipR, rb: chestR, melt: 0))
-        out.append(Bone(a: chest, b: onHead(cos(turn), -6), ra: chestR * 0.86, rb: 10.5, melt: 9))
+        out.append(Bone(a: chest, b: onHead(cos(gaze), -6), ra: chestR * 0.86, rb: 10.5, melt: 9))
         out.append(Bone(a: onHead(-6.4, 0.2), b: onHead(6.4, 0.2), ra: 16.3, rb: 16.3, melt: 7))
         let fold = 1 - ears, across = cos(yaw), slide = sin(yaw)
         for side in [-1.0, 1.0] {
@@ -192,7 +201,8 @@ extension Pose {
         }
         for (i, leg) in legs.enumerated() {
             let depth = (i % 2 == 0 ? -1 : 1) * (6.5 + (i < 2 ? 0 : 2.2) * end)
-            var top = seen(leg.top, depth: depth), foot = seen(leg.foot, depth: depth)
+            let bend = i < 2 ? Self.shoulders : 0
+            var top = seen(leg.top, depth: depth, bend: bend), foot = seen(leg.foot, depth: depth, bend: bend)
             if i < 2 { top += sway; foot = lerp(foot, i == 0 ? pawA : pawB, i == 0 ? reach.x : reach.y) }
             out.append(Bone(a: top, b: foot, ra: legR + 1.6, rb: legR - 0.3, melt: 2.5))
         }

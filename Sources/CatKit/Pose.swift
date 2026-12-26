@@ -68,6 +68,9 @@ public struct Pose: Equatable {
     // The whole cat
     /// Which way she faces, in radians: 0 is left as drawn, π/2 toward you, π right, 3π/2 away.
     public var turn = 0.0
+    /// Mid-turn she is not one stiff piece. How far her head has gone ahead of her hips, and how
+    /// far the tip of her tail is still behind them, in the same radians.
+    public var crane = 0.0, trail = 0.0
     public var spin = 0.0
     public var lift = 0.0
     public var shift = 0.0
