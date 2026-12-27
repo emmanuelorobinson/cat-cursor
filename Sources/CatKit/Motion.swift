@@ -9,8 +9,7 @@ public enum Motion: String, CaseIterable, Sendable {
     /// Seconds, for the motions that end by themselves.
     public var duration: Double? {
         switch self {
-        case .pawLeft, .pawRight: 0.34
-        case .pawBoth: 0.4
+        case .pawLeft, .pawRight, .pawBoth: Smack.over
         case .meow: 1.15
         case .purr: 2.6
         case .dizzy: 3.6
@@ -253,64 +252,92 @@ public struct Animator {
 /// A smack on the dot. Not a motion of its own but a layer over whatever she is doing, so she
 /// need not stand up, stop or turn first: she hits from any pose, facing any way.
 struct Smack {
-    /// How long after a click her paw is on the dot: the first frame at 60 Hz, the second at 120.
-    static let contact = 0.014
+    /// She swings her arm out, slams it down, and leans on it. It starts in the very frame of the
+    /// click, `lead` in, but takes its time: a swing too quick to see looks like none at all.
+    static let lead = 0.0085, thrown = 0.083, slams = 0.1, contact = 0.15
+    /// When her paw comes off the dot again, and when it is all over.
+    static let letGo = contact + 0.055, over = contact + 0.18
+    /// How much quicker she goes when clicks come faster than that, at most.
+    private static let flurry = 2.7
 
     /// How far each front paw has left its own place for the dot, 0...1: her right, her left.
     /// Drawn facing left, it is her left side that is nearer.
     var paws = Vec(0, 0)
-    /// Height over the dot, 1 at the top of the swing, and the spring back up afterwards.
-    var raised = 1.0, bounce = 0.0
-    /// Her weight behind it, the knock running through her, and the burst.
+    /// 1 with her arm thrown out, 0 with the paw on the dot, and how far her body has gone after it.
+    var raised = 1.0, near = 0.0
+    /// Her weight behind it, below 0 as she draws back for it, the knock running through her, and the burst.
     var hit = 0.0, jolt = 0.0, flash = 0.0, burst = 0.0
 
     private(set) var motion = Motion.pawLeft
-    private var since = -10.0
+    /// How far in she is, how fast that goes, and how long since the last click.
+    private var phase = 0.0, rate = 1.0, quiet = 10.0
+    private var fresh = false
     private var from: [Double] = []
+    /// Clicked again before the paw was down: each still gets a hit of its own.
+    private var waiting: [Motion] = []
 
     var isOver: Bool { from.isEmpty }
 
     private var numbers: [Double] {
-        get { [paws.x, paws.y, raised, bounce, hit, jolt, flash, burst] }
-        set { paws = Vec(newValue[0], newValue[1]); raised = newValue[2]; bounce = newValue[3]
+        get { [paws.x, paws.y, raised, near, hit, jolt, flash, burst] }
+        set { paws = Vec(newValue[0], newValue[1]); raised = newValue[2]; near = newValue[3]
             hit = newValue[4]; jolt = newValue[5]; flash = newValue[6]; burst = newValue[7] }
     }
 
+    /// Clicked: at once, or as soon as the paw already on its way is down.
+    mutating func start(_ m: Motion) {
+        let gap = quiet
+        quiet = 0
+        if isOver || phase >= Self.contact { begin(m, hurry: isOver ? 0 : Self.contact * 1.15 / max(gap, 0.01)) }
+        else { rate = Self.flurry; if waiting.count < 3 { waiting.append(m) } }
+    }
+
     /// Begin, from wherever the last one had got to.
-    mutating func start(_ m: Motion, clock: Double) {
+    private mutating func begin(_ m: Motion, hurry: Double) {
         if max(paws.x, paws.y) < 0.01 { raised = 1 }
-        motion = m; since = clock
+        motion = m; phase = Self.lead; fresh = true
+        // Both arms at once is a bigger swing.
+        rate = max(m == .pawBoth ? 0.75 : 1, min(Self.flurry, hurry))
         from = numbers
     }
 
-    mutating func advance(clock: Double) {
+    mutating func advance(_ dt: Double) {
+        quiet += dt
         guard !from.isEmpty else { return }
-        let t = clock - since, now = Smack.at(motion, t), was = Smack.at(motion, 0).numbers
+        // Not before the last hit has been seen to land.
+        if phase >= Self.contact, !waiting.isEmpty { begin(waiting.removeFirst(), hurry: Self.flurry) }
+        if fresh { fresh = false } else { phase += dt * rate }
+        let t = phase, now = Smack.at(motion, t), was = Smack.at(motion, 0).numbers
         var n = now.numbers
+        func left(_ quick: Double) -> Double { (1 + quick * t) * exp(-quick * t) }
         for i in n.indices {
-            // A paw no longer wanted goes home in its own time; the rest is gone in a frame.
-            let quick = i < 2 && (i == 0 ? motion == .pawLeft : motion == .pawRight) ? 45.0 : 700
-            n[i] += (from[i] - was[i]) * (1 + quick * t) * exp(-quick * t)
+            switch i {
+            case 0, 1:
+                // A paw no longer wanted goes home in its own time; one that is, is out already.
+                if i == 0 ? motion == .pawLeft : motion == .pawRight { n[i] += from[i] * left(45) }
+                else if t < Self.contact { n[i] = max(n[i], from[i]) }
+            // Clicking away, she stays by the dot instead of rocking to and fro.
+            case 3: n[i] = 1 - (1 - n[i]) * (1 - from[i] * left(25))
+            default: n[i] += (from[i] - was[i]) * left(i < 6 ? 45 : 700)
+            }
         }
         numbers = n
-        if t >= motion.duration! { from = []; numbers = Smack().numbers }
+        if t >= Self.over { from = []; numbers = Smack().numbers }
     }
 
-    /// No winding up, which would feel like lag: the paw is on the dot almost at once, stops
-    /// dead, and everything jolts. What makes it a smack comes after the click, not before.
+    /// Out, down, hold, home. The swing is what you see of it from every side.
     static func at(_ m: Motion, _ t: Double) -> Smack {
         var s = Smack()
-        let end = m.duration!, letGo = contact + 0.07
-        let fall = clamp01((t - 0.004) / (contact - 0.004)), home = span(t, letGo, end)
-        let on = span(t, 0, 0.005) - home
+        let end = over, fall = clamp01((t - slams) / (contact - slams)), slam = fall * fall, home = span(t, letGo, end)
+        let out = span(t, 0, thrown), on = out - home
         s.paws = Vec(m == .pawLeft ? 0 : on, m == .pawRight ? 0 : on)
-        s.raised = 1 - fall * fall
-        s.bounce = bump(t, letGo, end)
-        s.hit = fall * fall - home
+        s.raised = 1 - slam
+        s.near = span(t, slams, contact) - home
+        s.hit = slam - home - 0.7 * out * (1 - slam)
         // Rings out like a struck spring.
-        let after = max(0, t - contact)
-        s.jolt = clamp01((t - contact + 0.004) / 0.004) * exp(-after * 20) * cos(after * 42) * (1 - span(t, end - 0.08, end))
-        s.flash = span(t, contact - 0.003, contact) - span(t, contact + 0.09, contact + 0.17)
+        let since = max(0, t - contact)
+        s.jolt = clamp01((t - contact + 0.004) / 0.004) * exp(-since * 20) * cos(since * 42) * (1 - span(t, end - 0.08, end))
+        s.flash = span(t, contact - 0.003, contact) - span(t, contact + 0.06, contact + 0.13)
         s.burst = 1 - pow(1 - clamp01((t - contact) / 0.17), 3)
         return s
     }
@@ -330,26 +357,49 @@ extension Pose {
             p = .mix(self, up, high * on)
         }
         p.lift += max(0, min(26, dot.y - 74)) * on
-        p.squash *= 1 - 0.1 * s.jolt
+        p.squash *= 1 - 0.14 * s.jolt * (1 - high)
 
         // All her weight goes in behind the paw. In screen terms, so it works from every side.
         let both = min(s.paws.x, s.paws.y)
-        let lean = lerp(Vec(-7, -5), Vec(4, 1), high) * s.hit * (1 + 0.3 * both)
+        // Never down and away from a dot she has to stretch up for.
+        // Drawing back, she rears right up for it.
+        let lean = lerp(s.hit < 0 ? Vec(-13, -15) : Vec(-10, -7), Vec(4, s.hit < 0 ? -4 : 1), min(1, high * 1.8)) * s.hit * (1 + 0.3 * both)
         p.sway = Vec(lean.x * way, lean.y)
-        p.nod = way * (0.15 * s.hit + 0.1 * s.jolt) * (1 - 0.8 * high)
+        p.nod = way * (0.19 * s.hit + 0.13 * s.jolt) * (1 - 0.8 * high)
         p.head.y -= 5 * s.jolt
         p.hip.y += 3 * s.hit * (1 - high)
         p.ears -= 0.12 * s.hit + 0.2 * max(0, s.jolt)
         p.tail[2] += Vec(3, 2) * s.jolt
         p.tail[3] += Vec(7, -5) * s.hit + Vec(-12, 8) * s.jolt
 
+        // Drawing back for it she leans away from her arm; with both out, neither way.
+        let facing = span(abs(sin(turn)), 0.2, 0.6), apart = p.shoulder(0).x - p.shoulder(1).x
+        func side(_ i: Int) -> Double { tanh((i == 0 ? apart : -apart) / 3) * facing }
+        let off = (side(0) * s.paws.x + side(1) * s.paws.y) * s.raised
+        p.sway.x -= 8 * off; p.nod += 0.17 * off
+
         // Pad and white edge together reach down to the middle of the dot, so half of it still shows.
-        let pad = Vec(0, legR - 0.3 + Painter.edge) + Vec(5 * way, 26) * s.raised + Vec(-2 * way, 17) * s.bounce
+        let pad = Vec(0, legR - 0.3 + Painter.edge)
+        // Thrown out to its own side at the height of her shoulder. Side-on that would not show, so
+        // there it goes up in front of her.
+        func thrown(_ i: Int) -> Vec {
+            p.shoulder(i) * Vec(1, p.squash) + Vec(p.shift, p.lift) + Vec(31 * side(i) - 35 * cos(turn) * (1 - facing), lerp(13, 21, facing))
+        }
         p.reach = s.paws
-        p.pawA = p.within(dot + pad + Vec(-3.5 * both, 0), arm: 0)
-        p.pawB = p.within(dot + pad + Vec(3.5 * both, 0), arm: 1)
+        p.pawA = p.within(lerp(dot + pad + Vec(-3.5 * both, 0), thrown(0), s.raised), arm: 0)
+        p.pawB = p.within(lerp(dot + pad + Vec(3.5 * both, 0), thrown(1), s.raised), arm: 1)
         p.struck = dot; p.smack = s.flash; p.burst = s.burst; p.jolt = s.jolt
         return p
+    }
+
+    /// How far all of her has to go for `dot`, so that her arm need not stretch to it.
+    func lunge(_ s: Smack, dot: Vec) -> Vec {
+        let way = max(-1, min(1, -dot.x / 14)), on = max(0.001, s.paws.x + s.paws.y)
+        let top = (shoulder(0) * s.paws.x + shoulder(1) * s.paws.y) / on + Vec(shift - 10 * way, lift - 7)
+        let arm = dot + Vec(0, legR + Painter.edge) - top, length = (arm * arm).sum().squareRoot()
+        // With her back to you she would cover it with her head, so there she reaches up over it.
+        let reach = lerp(31, 57, span(-sin(turn), 0.1, 0.7)) + 13 * span(-sin(turn), 0.75, 1)
+        return arm * (max(0, length - reach) / max(1, length)) * s.near
     }
 
     /// A point on screen, in the space her bones are in, or as near to it as arm `i` goes.
@@ -359,6 +409,7 @@ extension Pose {
         let c = cos(spin), s = sin(spin)
         let to = Vec(q.x * c + q.y * s, q.y * c - q.x * s + pivot)
         let top = shoulder(i), arm = to - top, length = (arm * arm).sum().squareRoot()
-        return top + arm * min(1, 78 / max(1, length))
+        // Upside down in a roll she has further to go.
+        return top + arm * min(1, (78 + 26 * (1 - cos(spin)) / 2) / max(1, length))
     }
 }

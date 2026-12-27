@@ -96,7 +96,7 @@ final class BrainTests: XCTestCase {
                     let paws = hit[0].motion == .pawBoth ? [0, 1] : hit[0].motion == .pawLeft ? [1] : [0]
                     XCTAssertLessThan(miss(hit, paws: paws), button == 2 ? 5 * size : 2, "\(name), button \(button), size \(size)")
                     if flick == .zero {
-                        XCTAssertLessThan(miss(Array(hit.prefix(1)), paws: paws), button == 2 ? 5 * size : 2, "\(name): late")
+                        XCTAssertLessThan(miss(Array(hit.prefix(Int((0.2 / dt).rounded()) + 1)), paws: paws), button == 2 ? 5 * size : 2, "\(name): late")
                     }
                     for f in hit {
                         let box = Silhouette.path(f.pose.bones, cell: 1.7).boundingBoxOfPath.offsetBy(dx: 0, dy: f.pose.lift).insetBy(dx: -3.1, dy: -3.1)
@@ -114,7 +114,7 @@ final class BrainTests: XCTestCase {
                 senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
                 travel(i, pace: pace, for: 1.8)
                 let before = travel(i, pace: pace, for: 0.02).last!.pose.turn, a = i * .pi / 8
-                let hit = run(0.2) { s, t in
+                let hit = run(0.24) { s, t in
                     if t == 0 { s.left = button == 0 ? 1 : 0; s.right = button == 1 ? 1 : 0; s.middle = button == 2 ? 1 : 0 }
                     s.pointer.x -= cos(a) * pace * self.dt; s.pointer.y -= sin(a) * pace * self.dt
                 }
@@ -122,7 +122,7 @@ final class BrainTests: XCTestCase {
                 let paws = hit[0].motion == .pawBoth ? [0, 1] : hit[0].motion == .pawLeft ? [1] : [0]
                 // The pointer is still moving, so compare with where it was in that frame.
                 var best = Double.infinity
-                for (n, f) in hit.prefix(5).enumerated() {
+                for (n, f) in hit.enumerated() {
                     let left = Double(hit.count - 1 - n) * pace * dt
                     let p = CGPoint(x: senses.pointer.x + cos(a) * left, y: senses.pointer.y + sin(a) * left)
                     for paw in paws {
@@ -132,6 +132,173 @@ final class BrainTests: XCTestCase {
                     }
                 }
                 XCTAssertLessThan(best, 4, "\(i) at \(pace), button \(button)")
+            }
+        }
+    }
+
+    func testEveryRapidClickIsSeenToLand() {
+        // From as fast as a finger goes to a leisurely double click, at both kinds of display.
+        for rate in [60.0, 120] {
+            for gap in [0.067, 0.083, 0.1, 0.125, 0.16, 0.2, 0.3] {
+                for button in 0..<2 {
+                    setUp()
+                    let paw = button == 0 ? 1 : 0, every = Int((gap * rate).rounded()), clicks = 12
+                    var landed = 0, up = false, last = 0
+                    for n in 0..<(every * clicks + Int(0.6 * rate)) {
+                        let click = n % every == 0 && n / every < clicks
+                        senses.left = click && button == 0 ? 1 : 0; senses.right = click && button == 1 ? 1 : 0
+                        let off = miss([brain.step(senses, dt: 1 / rate)], paws: [paw]) / brain.scale
+                        if off > 18 { up = true } else if off < 3, up { up = false; landed += 1; last = n }
+                    }
+                    XCTAssertEqual(landed, clicks, "\(gap) s apart at \(rate) Hz: hits for \(clicks) clicks")
+                    XCTAssertLessThan(Double(last - every * (clicks - 1)) / rate, 0.3, "\(gap) s apart at \(rate) Hz: still hitting long after")
+                }
+            }
+        }
+    }
+
+    func testASmackIsPlainFromEverySideAndSoonOver() {
+        for i in 0..<16 {
+            for button in 0..<3 {
+                setUp()
+                senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+                travel(Double(i), pace: 700, for: 0.6)
+                run(0.15)
+                let before = seen(brain.step(senses, dt: dt).pose)
+                let f = run(0.5) { s, t in
+                    if t == 0 { s.left = button == 0 ? 1 : 0; s.right = button == 1 ? 1 : 0; s.middle = button == 2 ? 1 : 0 }
+                }
+                let moved = f.map { zip(before, seen($0.pose)).map { a, b in let d = b - a; return (d * d).sum().squareRoot() }.max()! }
+                XCTAssertGreaterThan(moved[0], 0.5, "heading \(i), button \(button): not under way at once")
+                XCTAssertGreaterThan(moved[3], 18, "heading \(i), button \(button): slow to start")
+                // Seen to swing: the arm takes a good few frames to get out, never just one or two.
+                let out = moved.prefix(6).max()!, half = moved.firstIndex { $0 > out * 0.9 }!
+                XCTAssertGreaterThanOrEqual(half, 2, "heading \(i), button \(button): too quick to see")
+                let lands = f.firstIndex { $0.pose.smack > 0.5 } ?? 0
+                XCTAssertTrue((8...12).contains(lands), "heading \(i), button \(button): lands in frame \(lands)")
+                let last = f.lastIndex { $0.striking } ?? 0
+                XCTAssertLessThan(Double(last + 1) * dt, 0.46, "heading \(i), button \(button): dawdles")
+            }
+        }
+    }
+
+    func testSmacksWhateverElseSheIsDoing() {
+        for m in Motion.allCases where !m.swats {
+            setUp()
+            brain.perform(m)
+            run(0.3)
+            XCTAssertTrue(run(0.02) { s, t in if t == 0 { s.left = 1 } }[0].striking, "\(m): ignores a click")
+        }
+        setUp()
+        XCTAssertEqual(run(0.02) { s, t in if t == 0 { s.left = 1; s.right = 1 } }[0].motion, .pawBoth)
+    }
+
+    /// Where the pad of her front paw `i` is from between her feet, in cat units, rolling or not.
+    private func pad(_ p: Pose, _ i: Int) -> Vec {
+        let f = p.bones[5 + i], c = cos(p.spin), s = sin(p.spin), y = f.b.y - 22
+        return Vec(f.b.x * c - y * s + p.shift, (f.b.x * s + y * c + 22) * p.squash + p.lift - f.rb - Painter.edge)
+    }
+
+    func testHitsAtOnceInTheMiddleOfAnything() {
+        func to(_ x: Double, _ y: Double = 0) -> CGPoint { CGPoint(x: 700 + x, y: 450 + y) }
+        let scenes: [(String, ClosedRange<Double>, Motion?, (inout Senses, Double) -> Void)] = [
+            ("creeping", 0.8...1.2, nil, { s, t in s.pointer = to(25 * t) }),
+            ("walking", 0.6...1.1, nil, { s, t in s.pointer = to(130 * t) }),
+            ("running", 0.5...0.9, nil, { s, t in s.pointer = to(600 * t) }),
+            ("running up", 0.5...0.9, nil, { s, t in s.pointer = to(0, 600 * t) }),
+            ("running down", 0.5...0.9, nil, { s, t in s.pointer = to(0, -600 * t) }),
+            ("running on a slant", 0.5...0.9, nil, { s, t in s.pointer = to(900 * t, 370 * t) }),
+            ("racing", 0.4...0.8, nil, { s, t in s.pointer = to(1600 * t) }),
+            ("leaping", 0.25...0.55, nil, { s, t in s.pointer = to(3500 * t) }),
+            ("stopping", 0.4...0.7, nil, { s, t in s.pointer = to(1100 * min(t, 0.4)) }),
+            ("skidding", 0.3...0.6, nil, { s, t in s.pointer = to(3500 * min(t, 0.3)) }),
+            ("turning", 0.5...0.8, nil, { s, t in s.pointer = to(500 * (t < 0.5 ? t : 1 - t)) }),
+            ("whipping round", 0.3...0.55, nil, { s, t in s.pointer = to(1800 * (t < 0.3 ? t : 0.6 - t)) }),
+            ("backing up", 0.65...0.95, nil, { s, t in s.pointer = to(t < 0.6 ? 150 * t : 90 - 110 * (t - 0.6)) }),
+            ("rolling", 0.15...0.5, nil, { s, _ in s.scroll = 9 }),
+            ("meowing", 0.2...1, .meow, { _, _ in }), ("purring", 0.2...2, .purr, { _, _ in }),
+            ("reeling", 0.2...3, .dizzy, { _, _ in }), ("stretching", 0.2...2, .stretch, { _, _ in }),
+        ]
+        for rate in [60.0, 120] {
+            for (name, when, asked, hand) in scenes {
+                for k in 0..<8 {
+                    let from = Int(lerp(when.lowerBound, when.upperBound, Double(k) / 7) * rate)
+                    setUp()
+                    senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                    if let asked { brain.perform(asked) }
+                    for n in 0..<(from + Int(0.2 * rate)) {
+                        hand(&senses, Double(n) / rate)
+                        // An ordinary click: a tenth of a second with the button down.
+                        senses.left = n == from ? 1 : 0
+                        senses.held = n >= from && Double(n - from) / rate < 0.1
+                        let f = brain.step(senses, dt: 1 / rate), what = "\(name) at \(rate) Hz, try \(k), frame \(n - from)"
+                        guard n >= from else { continue }
+                        XCTAssertNil(f.yarn, "\(what): takes a click for a drag")
+                        if (0.15...0.185).contains(Double(n - from) / rate) {
+                            let off = pad(f.pose, 1) - Vec(senses.pointer.x - f.at.x, senses.pointer.y - f.at.y) / brain.scale
+                            XCTAssertLessThan((off * off).sum().squareRoot(), 8, "\(what): paw is not on the dot")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testGoesBackToHerPlaceAfterEveryClick() {
+        for i in 0..<16 {
+            setUp()
+            senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            travel(Double(i), pace: 400, for: 0.6)
+            let from = run(0.7).last!.at
+            // Down on the dot with all of her, but never a step further than that, nor away from it.
+            for f in run(0.6, { s, t in s.left = Int((t / self.dt).rounded()) % 8 == 0 ? 1 : 0 }) {
+                XCTAssertLessThan(hypot(f.at.x - from.x, f.at.y - from.y), 40 * brain.scale, "heading \(i): leaps about while clicking")
+            }
+            let after = run(0.4) { s, _ in s.left = 0 }.last!.at
+            XCTAssertLessThan(hypot(after.x - from.x, after.y - from.y), 2.5, "heading \(i): does not go back to her place")
+        }
+    }
+
+    func testHitsWithAShortArmAndNeverHidesTheDot() {
+        for i in 0..<16 {
+            for pace in [150.0, 700, 1600] {
+                for button in 0..<3 {
+                    setUp()
+                    senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+                    travel(Double(i), pace: pace, for: 0.6)
+                    run(0.5)
+                    let f = run(button == 2 ? 0.21 : 0.18) { s, t in
+                        if t == 0 { s.left = button == 0 ? 1 : 0; s.right = button == 1 ? 1 : 0; s.middle = button == 2 ? 1 : 0 }
+                    }.last!
+                    for paw in button == 0 ? [1] : button == 1 ? [0] : [0, 1] {
+                        let arm = f.pose.bones[5 + paw].b - f.pose.shoulder(paw), up = max(0, -sin(f.pose.turn))
+                        XCTAssertLessThan((arm * arm).sum().squareRoot(), 42 + 38 * up, "heading \(i) at \(pace), button \(button): arm like a stick")
+                    }
+                    let dot = CGPoint(x: (senses.pointer.x - f.at.x) / brain.scale, y: (senses.pointer.y - f.at.y) / brain.scale)
+                    let head = f.pose.bones[1].b
+                    XCTAssertGreaterThan(hypot(dot.x - head.x, dot.y - head.y), 14, "heading \(i) at \(pace), button \(button): her head is on the dot")
+                }
+            }
+        }
+    }
+
+    func testKeepsUpWhileSheHits() {
+        for pace in [150.0, 600, 1600, 3500] {
+            for i in stride(from: 0, to: 16, by: 2) {
+                func gap(_ click: Bool) -> Double {
+                    setUp()
+                    senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                    let a = Double(i) * .pi / 8
+                    var worst = 0.0
+                    for n in 0..<60 {
+                        senses.pointer.x += cos(a) * pace * dt; senses.pointer.y += sin(a) * pace * dt
+                        senses.left = click && n == 30 ? 1 : 0
+                        let f = brain.step(senses, dt: dt)
+                        if n >= 30 { worst = max(worst, hypot(senses.pointer.x - f.at.x, senses.pointer.y - f.at.y)) }
+                    }
+                    return worst
+                }
+                XCTAssertLessThan(gap(true), gap(false) + 6, "heading \(i) at \(pace): falls behind to hit")
             }
         }
     }
@@ -338,7 +505,8 @@ final class BrainTests: XCTestCase {
     }
 
     func testHurriedClicksNeverCut() {
-        // A press part way through the last smack: finer frames must mean smaller steps.
+        // A press part way through the last smack: the hit itself lands at once, and from there
+        // on finer frames must mean smaller steps.
         func worst(_ dt: Double, _ gap: Double, _ second: Int) -> Double {
             var brain = Brain(), s = Senses(), last: [Vec]?, worst = 0.0
             s.pointer = CGPoint(x: 700, y: 400)
@@ -347,7 +515,7 @@ final class BrainTests: XCTestCase {
                 s.left = n == 0 ? 1 : 0; s.right = 0
                 if n == Int(gap / dt) { if second == 0 { s.left = 1 } else { s.right = 1 } }
                 let now = seen(brain.step(s, dt: dt).pose)
-                if let l = last { for (a, b) in zip(l, now) { let d = b - a; worst = max(worst, (d * d).sum().squareRoot()) } }
+                if let l = last, s.left + s.right == 0 { for (a, b) in zip(l, now) { let d = b - a; worst = max(worst, (d * d).sum().squareRoot()) } }
                 last = now
             }
             return worst

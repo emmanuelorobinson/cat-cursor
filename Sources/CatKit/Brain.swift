@@ -120,7 +120,10 @@ public struct Brain {
     private var speed = 0.0
     private var idle = 0.0
     /// Hitting the dot, on top of everything else.
-    private var smack = Smack()
+    private var smack = Smack(), struckAt = -10.0
+    /// How much of her weight is behind it. On the move that comes on over a few frames, so she
+    /// hits in her stride instead of falling out of it.
+    private var weight = 0.0
     private var action: (motion: Motion, until: Double)?
     private var pressedAt = CGPoint.zero
     private var dragging = false
@@ -136,7 +139,7 @@ public struct Brain {
 
     private mutating func strike(_ m: Motion) {
         if action?.motion == .stretch { action = nil }
-        smack.start(m, clock: clock - now)
+        smack.start(m); struckAt = clock
         stay()
     }
 
@@ -192,7 +195,7 @@ public struct Brain {
         drive.dash = clamp01(dash.value); drive.halt = clamp01(halt.value)
         drive.brake = skid.map { $0.hard * (span(clock, $0.at, $0.at + 0.05) - span(clock, $0.at + 0.13, $0.at + 0.42)) } ?? 0
         let goal = face(motion, dt: dt)
-        smack.advance(clock: clock)
+        smack.advance(dt)
         // Her head goes first and quickly; the rest comes round after it. Settling, all in good time.
         let hurry = span(rush, 400, 1500), calm = clock - busyAt > 1
         // Thrown across the screen, she whips round and is gone.
@@ -214,9 +217,10 @@ public struct Brain {
         let toward = Vec((s.pointer.x - here.x) / (60 * scale) * side, (s.pointer.y - here.y) / (60 * scale) - 0.6)
         drive.look = pointwiseMax(Vec(-1, -1), pointwiseMin(Vec(1, 1), toward))
         let dot = Vec((s.pointer.x - here.x) / scale, (s.pointer.y - here.y) / scale)
-        // Her paw follows the dot, but does not jump with it.
-        drive.dot += (dot - drive.dot) * (smack.paws.max() > 0.1 ? 1 - exp(-dt * 120) : 1)
+        // A click is aimed exactly. After it her paw follows the dot, but does not jump with it.
+        drive.dot += (dot - drive.dot) * (smack.paws.max() > 0.1 && struckAt != clock ? 1 - exp(-dt * 300) : 1)
         var f = Frame()
+        f.at = here
         f.pose = animator.pose(clock: clock, drive: drive)
         f.pose.turn += facing.value
         f.pose.crane = 1.1 * tanh((head.value - facing.value) / 1.1)
@@ -224,8 +228,17 @@ public struct Brain {
         // She sinks into a turn, hips first.
         let low = span(abs(facing.speed), 1.5, 9)
         f.pose.hip.y -= 3 * low; f.pose.chest.y -= 1.5 * low; f.pose.head.y -= 2.5 * low
-        if !smack.isOver { f.pose = f.pose.smacking(smack, dot: drive.dot) }
-        f.at = here
+        if smack.isOver { weight = 0 } else {
+            let moving = span(speed, 60 * scale, 400 * scale)
+            weight += (smack.hit - weight) * lerp(1, 1 - exp(-dt * 160), moving)
+            var hit = smack
+            hit.hit = weight; hit.jolt *= 1 - 0.5 * moving
+            // She goes to it with all of her and comes back, but not off the top of the screen.
+            var lunge = f.pose.lunge(hit, dot: drive.dot)
+            lunge.y = min(lunge.y, max(0, (screen.maxY - here.y) / scale - 84))
+            f.pose = f.pose.smacking(hit, dot: drive.dot - lunge)
+            f.at.x += lunge.x * scale; f.at.y += lunge.y * scale
+        }
         f.motion = smack.isOver ? motion : smack.motion
         if yarn.value > 0.02 { f.yarn = (yarnTurn, side, yarn.value) }
         f.resting = [.sit, .bored, .sleep, .stand].contains(motion) && animator.elapsed(clock) > 0.8 && settled && f.yarn == nil && smack.isOver
@@ -296,12 +309,13 @@ public struct Brain {
 
     private mutating func sense(_ s: Senses, dx: Double, dt: Double, moved: Double) {
         let reeling = action?.motion == .dizzy || action?.motion == .purr
-        if s.left + s.right + s.middle > 0, !reeling {
+        if s.left + s.right + s.middle > 0 {
             pressedAt = s.pointer
-            strike(s.middle > 0 ? .pawBoth : s.left > 0 ? .pawLeft : .pawRight)
+            strike(s.middle > 0 || s.left > 0 && s.right > 0 ? .pawBoth : s.left > 0 ? .pawLeft : .pawRight)
         }
         if !s.held { dragging = false }
-        else if hypot(s.pointer.x - pressedAt.x, s.pointer.y - pressedAt.y) > 8 { dragging = true }
+        // A click on the move is no drag, however far the pointer gets meanwhile.
+        else if clock - struckAt > 0.18, hypot(s.pointer.x - pressedAt.x, s.pointer.y - pressedAt.y) > 8 { dragging = true }
         if dragging { yarnTurn -= dx / (9 * scale / 0.62) }
 
         if s.scroll != 0 {
@@ -396,7 +410,8 @@ public struct Brain {
 
         // Quick to follow, quicker the faster it goes; clicked before she is there, she springs.
         let rolling = clock - scrolledAt < 0.35
-        var eager = !smack.isOver ? 160 : rolling ? 26.0 : 25 + 26 * span(rush, 100, 1200) + 34 * span(rush, 1200, 4000)
+        var eager = rolling ? 26.0 : 25 + 26 * span(rush, 100, 1200) + 34 * span(rush, 1200, 4000)
+        if !smack.isOver { eager = max(60, eager) }
         if clock - markedAt < 0.45 {
             let heed = span((lead * lead).sum().squareRoot(), 15 * scale, 110 * scale)
             led += (lerp(Self.unit(string), Self.unit(lead), heed) - led) * (1 - exp(-dt * 50))
@@ -412,6 +427,17 @@ public struct Brain {
         } else if smack.isOver {
             // It has stopped: the last step or two into place, at her leisure.
             eager = 10
+        }
+        // Clicked with the dot out of reach she does not run up to it first: she pounces, as far as
+        // it takes for her paw to be on it, straight at it whichever way she is facing.
+        if clock - struckAt < Smack.contact {
+            let off = to - here, way = atan2(-off.y / Pose.slope, -off.x), near = Self.ahead(way) * scale
+            let far = (off * off).sum().squareRoot(), behind = (far - (near * near).sum().squareRoot()) / scale
+            // Side-on she has arm to spare; on a slant her shoulders are further from it. Where she
+            // belongs already, she stays put.
+            let pounce = (behind - lerp(30, 4 - 14 * span(behind, 4, 18), min(1, 2.4 * abs(sin(way))))) * scale
+            // Only ever further than she would have got anyway.
+            if pounce > (left * left).sum().squareRoot() { left = off * (pounce / far); eager = max(75, eager) }
         }
         goal = here + left
         x.reach(goal.x, eager, dt); y.reach(goal.y, eager, dt)
