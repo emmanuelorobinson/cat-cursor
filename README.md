@@ -12,6 +12,7 @@ swift test
 .build/release/CatCursor --hitting out.png   # her paw coming down on the dot
 .build/release/CatCursor --following out.png # doubling back, frame by frame
 .build/release/CatCursor --dashing out.png   # thrown from edge to edge
+.build/release/CatCursor --pacing out.png    # six steady paces, and there and back along the diagonals
 .build/release/CatCursor --creeping out.png  # very slow mouse movement along the diagonals
 .build/release/CatCursor --turning out.png   # the cat coming round, frame by frame
 CAT_DEMO=1 "dist/My Cat Cursor.app/Contents/MacOS/CatCursor"          # scripted path, real pointer untouched

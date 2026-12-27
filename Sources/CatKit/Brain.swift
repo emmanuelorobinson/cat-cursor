@@ -39,6 +39,11 @@ struct Spring {
         value = goal + (x + k) * e
         speed = (speed - stiffness * k) * e
     }
+    /// Undo whatever part of the last reach was faster than `limit`.
+    mutating func hold(from old: Double, to limit: Double, _ dt: Double) {
+        value = old + max(-limit * dt, min(limit * dt, value - old))
+        speed = max(-limit, min(limit, speed))
+    }
 }
 
 /// Which way she faces for a movement on screen. Any angle: there are no steps between.
@@ -90,6 +95,11 @@ public struct Brain {
     /// How hard she is going: as fast as the pointer or as fast as herself, whichever is more.
     /// Her legs answer to this, so they are off as soon as your hand is.
     private var effort = 0.0
+    /// The same, letting go slowly: a hand never moves evenly, and she shouldn't drop out of a
+    /// run at every dip.
+    private var vigour = 0.0
+    /// The fastest she turns, radians a second: half way round in about a fifth of a second.
+    static let quickest = 17.0
     /// How near she is to flat out, and the top of her speed just lately, for stopping from.
     private var dash = Spring(0), peak = 0.0
     private var skid: (at: Double, hard: Double)?
@@ -185,8 +195,14 @@ public struct Brain {
         let hurry = span(rush, 400, 1500), calm = clock - busyAt > 1
         // Thrown across the screen, she whips round and is gone.
         let whip = max(span(rush, 700, 2400), clamp01(dash.value))
+        let was = (head: head.value, facing: facing.value)
         head.reach(goal, calm ? 17 : lerp(lerp(26, 34, hurry), 60, whip), dt)
         facing.reach(head.value, calm ? 13 : lerp(lerp(15, 20, hurry), 46, whip), dt)
+        // At an even rate, or the angles half way round would flash by unseen.
+        // Only thrown right across the screen does she have to whip round quicker.
+        let most = Self.quickest * lerp(1, 2, span(rush, 2200, 4500))
+        head.hold(from: was.head, to: most * 1.25, dt)
+        facing.hold(from: was.facing, to: most, dt)
         tail.reach(facing.value, lerp(14, 28, whip), dt)
         yarn.reach(motion == .drag ? 1 : 0, 18, dt)
         let side = cos(facing.value)
@@ -405,8 +421,12 @@ public struct Brain {
         let reachSeen = hypot(cos(facing.value), Pose.slope * sin(facing.value))
         // One gait that grows with her speed: short steps, long steps, a gallop, and then leaps.
         effort = max(speed, min(rush, (lead * lead).sum().squareRoot()))
-        let fast = backing == nil ? effort / scale : 0, setOff = pace.value < 0.05 && dash.value < 0.05
-        pace.reach(span(fast, 210, 520), 26, dt)
+        let fast = backing == nil ? effort / legs : 0, setOff = pace.value < 0.05 && dash.value < 0.05
+        vigour = max(min(fast, 800), vigour * exp(-dt * (fast > 120 ? 2.5 : 7)))
+        if backing != nil { vigour = 0 }
+        // Turning round in a hurry is done at a gallop too.
+        let pivot = span(abs(facing.speed), 4, 9) * span(vigour, 150, 320)
+        pace.reach(max(span(vigour, 320, 400), pivot), 30, dt)
         dash.reach(span(fast, 1900, 4200), 45, dt)
         // From standing, the first thing she does is leap.
         if setOff, dash.value > 0.05 { drive.gait = -0.8 }
@@ -426,6 +446,10 @@ public struct Brain {
         return gap
     }
 
+    /// What counts as fast for her. A bigger cat takes longer steps, but not so much longer that
+    /// she strolls along while your hand hurries.
+    private var legs: Double { (scale * 0.62).squareRoot() }
+
     private mutating func choose(_ s: Senses, gap: Double) -> Motion {
         if let a = action, !(dragging && clock > a.until - 0.2) { return a.motion }
         if dragging { return .drag }
@@ -434,7 +458,7 @@ public struct Brain {
             // A little stickiness, so she doesn't flicker between gaits.
             let speed = max(speed, effort)
             let running = animator.motion == .run
-            return backing == nil && speed > (running ? 330 : 390) * scale ? .run : .walk
+            return backing == nil && max(speed, vigour * legs) > (running ? 330 : 350) * legs ? .run : .walk
         }
         if s.busy, idle > 1 { return .loading }
         if idle > sleepAfter { return .sleep }

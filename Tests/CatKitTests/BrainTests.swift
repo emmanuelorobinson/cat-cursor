@@ -275,7 +275,7 @@ final class BrainTests: XCTestCase {
                 // On a slant her place in line is a little to one side, and she drifts into it.
                 XCTAssertLessThan(d.aside, [2, 6, 10, 14].contains(out) ? 38 : 6, "\(name): she swings round the pointer")
                 XCTAssertLessThan(d.jolt, 45 + 0.15 * hand, "\(name): she jerks")
-                XCTAssertLessThan(d.twist, time < 0.3 ? 34 : 22, "\(name): too quick to see her turn")
+                XCTAssertLessThan(d.twist, 17.5, "\(name): too quick to see her turn")
             }
         }
     }
@@ -645,6 +645,37 @@ final class BrainTests: XCTestCase {
         }
     }
 
+    func testRunsWithHerWholeBodyAtAnyOrdinarySpeedAndKeepsItUp() {
+        for size in [0.31, 0.62, 1.86] {
+            for pace in [260.0, 350, 500, 800] {
+                setUp(); brain.scale = size
+                senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                // Bigger cats run a little later, but nowhere near three times later.
+                let pace = pace * (size / 0.62).squareRoot()
+                // A real hand: a quarter faster and slower several times a second.
+                let f = run(2) { s, t in s.pointer.x += pace * (1 + 0.25 * sin(t * 14)) * self.dt }.dropFirst(40)
+                XCTAssertTrue(f.allSatisfy { $0.motion == .run }, "size \(size) at \(pace): drops out of her run")
+                let hips = f.map { $0.pose.hip.y }, heads = f.map { $0.pose.head.y + $0.pose.lift }, lift = f.map(\.pose.lift)
+                XCTAssertGreaterThan(hips.max()! - hips.min()!, 5, "size \(size) at \(pace): stiff back")
+                XCTAssertGreaterThan(heads.max()! - heads.min()!, 8, "size \(size) at \(pace): stiff head")
+                XCTAssertGreaterThan(lift.max()!, 5, "size \(size) at \(pace): never off the ground")
+            }
+        }
+    }
+
+    func testReversingShowsEveryAngleBetweenAndGallopsThroughThem() {
+        for way in stride(from: 0.0, to: 16, by: 1) {
+            setUp()
+            senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            travel(way, pace: 600, for: 0.6)
+            let from = brain.step(senses, dt: dt).pose.turn
+            let f = travel(way + 8, pace: 600, for: 0.6)
+            let turning = f.filter { apart($0.pose.turn, from) > 0.3 && apart($0.pose.turn, from) < .pi - 0.3 }
+            XCTAssertGreaterThanOrEqual(turning.count, Int(0.13 / dt), "heading \(way): too few angles between")
+            XCTAssertGreaterThan(turning.map { $0.pose.hip.x - $0.pose.legs[2].foot.x }.map(abs).max()!, 12, "heading \(way): feet together while she turns")
+        }
+    }
+
     func testSpeedingUpGrowsOneGaitIntoAnother() {
         senses.screen = CGRect(x: -20000, y: -9000, width: 40000, height: 18000)
         // From nothing to a sprint and back: how far she stretches must follow without a jump.
@@ -654,7 +685,7 @@ final class BrainTests: XCTestCase {
         for p in f.map(\.pose) {
             let now = seen(p)
             if let l = last {
-                for (a, b) in zip(l, now) { let d = b - a; XCTAssertLessThan((d * d).sum().squareRoot(), 9) }
+                for (a, b) in zip(l, now) { let d = b - a; XCTAssertLessThan((d * d).sum().squareRoot(), 12) }
             }
             last = now
         }

@@ -220,22 +220,27 @@ extension Pose {
         return p
     }
 
+    /// A gallop with her whole body: long and low, reaching, then gathered up under herself with
+    /// her back arched, her head rising and dipping and her tail streaming out behind.
     static func run(_ phase: Double) -> Pose {
-        let u = (1 - cos(phase)) / 2, far = (1 - cos(phase - 0.6)) / 2
+        let u = (1 - cos(phase)) / 2, far = (1 - cos(phase - 0.6)) / 2, after = (1 - cos(phase - 1.1)) / 2
         var p = Pose()
-        p.hip = lerp(Vec(23, 29), Vec(16, 32), u); p.hipR = 11
-        p.chest = lerp(Vec(-9, 28), Vec(-4, 29), u); p.chestR = 11.5
-        p.head = lerp(Vec(-22, 50), Vec(-17, 54), u)
-        let out = [Leg(-13, 22, -35, 12), Leg(-7, 21, -28, 7), Leg(22, 22, 40, 8), Leg(27, 23, 47, 13)]
-        let tuck = [Leg(-9, 22, 4, 8), Leg(-3, 22, 10, 6), Leg(13, 24, -2, 6), Leg(19, 24, 6, 9)]
+        p.hip = lerp(Vec(27, 27), Vec(13, 35), u); p.hipR = lerp(10, 12, u)
+        p.chest = lerp(Vec(-13, 32), Vec(-5, 26), u); p.chestR = lerp(11, 12, u)
+        p.head = lerp(Vec(-29, 53), Vec(-19, 46), u); p.tilt = lerp(-0.06, 0.1, u)
+        let out = [Leg(-17, 25, -46, 17), Leg(-11, 24, -39, 9), Leg(26, 22, 48, 8), Leg(31, 23, 55, 14)]
+        let tuck = [Leg(-10, 21, 6, 9), Leg(-4, 21, 12, 6), Leg(10, 27, -9, 6), Leg(16, 27, -2, 9)]
         for i in 0..<4 {
             let k = i % 2 == 0 ? far : u
             p.legs[i].top = lerp(out[i].top, tuck[i].top, k)
             p.legs[i].foot = lerp(out[i].foot, tuck[i].foot, k)
         }
-        p.tail = [Vec(31, 33), Vec(42, 38), Vec(50, lerp(44, 52, u)), Vec(lerp(62, 54, u), lerp(50, 64, u))]
-        p.lift = max(0, sin(phase)) * 6
-        p.shadow = 42
+        // From her rump, wherever that has got to, and a little behind it in time.
+        let rump = p.hip + Vec(p.hipR - 4, 3)
+        p.tail = [rump, rump + Vec(12, 4), rump + Vec(23, lerp(12, 3, after)), rump + Vec(35, lerp(27, 1, after))]
+        p.ears = 0.86; p.curl = 5
+        p.lift = max(0, cos(phase - 0.5)) * 8
+        p.shadow = lerp(46, 36, u)
         return p
     }
 

@@ -86,6 +86,8 @@ if args.count > 2, args[1] == "--sheet" {
     try Sheet.following().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--dashing" {
     try Sheet.dashing().write(to: URL(fileURLWithPath: args[2]))
+} else if args.count > 2, args[1] == "--pacing" {
+    try Sheet.pacing().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 2, args[1] == "--creeping" {
     try Sheet.creeping().write(to: URL(fileURLWithPath: args[2]))
 } else if args.count > 3, args[1] == "--icon", let side = Int(args[2]) {

@@ -203,6 +203,44 @@ public extension Sheet {
         return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
     }
 
+    /// Steady movement at six paces, slowest first, thirty frames a second; and a dash there and
+    /// back along each diagonal. The camera goes with the pointer for the paces, and with
+    /// her for the diagonals.
+    static func pacing() -> Data {
+        let cols = 12, w = 195.0, h = 150.0, r = 0.5.squareRoot(), rows = 10
+        let c = CGContext(data: nil, width: Int(w) * cols, height: Int(h) * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(hex(0xE9E9E9)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+        func film(_ row: Int, from: Int, scale: Double, camera: (CGPoint, CGPoint) -> CGPoint, _ path: (Double) -> CGPoint) {
+            var brain = Brain(), s = Senses()
+            s.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
+            for n in -180..<((from + cols * (row < 6 ? 1 : 2)) * 4) {
+                s.pointer = path(max(0, Double(n) / 120))
+                let f = brain.step(s, dt: 1 / 120), k = n / 4 - from
+                guard n % 4 == 0, k >= 0 else { continue }
+                let left = Double(k % cols) * w, bottom = Double(rows - 1 - row - k / cols) * h, mid = camera(s.pointer, CGPoint(x: f.at.x, y: f.at.y + 22))
+                c.saveGState()
+                c.clip(to: CGRect(x: left, y: bottom, width: w - 1, height: h - 1))
+                c.translateBy(x: left + w / 2, y: bottom + h / 2); c.scaleBy(x: scale, y: scale)
+                c.translateBy(x: f.at.x - mid.x, y: f.at.y - mid.y); c.scaleBy(x: brain.scale, y: brain.scale)
+                Painter.draw(f.pose, coat: .all[0], clock: 1, in: c, cell: 1.2)
+                Painter.target(in: c, coat: .all[0], at: Vec(s.pointer.x - f.at.x, s.pointer.y - f.at.y) / brain.scale)
+                c.restoreGState()
+            }
+        }
+        for (row, pace) in [100.0, 200, 300, 450, 700, 1100].enumerated() {
+            film(row, from: 30, scale: 1.1, camera: { p, _ in CGPoint(x: p.x - 20, y: p.y + 20) }) { CGPoint(x: pace * $0, y: 0) }
+        }
+        for (i, way) in [CGPoint(x: r, y: -r), CGPoint(x: -r, y: -r)].enumerated() {
+            film(6 + 2 * i, from: 11, scale: 0.8, camera: { $1 }) { t in
+                func eased(_ t: Double) -> Double { let u = clamp01(t / 0.45); return 420 * u * u * u * (10 - 15 * u + 6 * u * u) }
+                let k = eased(t) - eased(t - 0.45)
+                return CGPoint(x: way.x * k, y: way.y * k)
+            }
+        }
+        return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+    }
+
     /// The mouse thrown from one edge of the screen to the other, from standing: right, then
     /// back again. A row for every other frame at 60 a second, two throws side by side.
     static func dashing(scale: Double = 0.62) -> Data {
