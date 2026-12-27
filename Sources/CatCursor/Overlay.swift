@@ -1,41 +1,15 @@
 import AppKit
 import CatKit
 
-/// A see-through, click-through window above everything, on every Space.
-private final class Pane: NSPanel {
-    init(_ size: NSSize, _ view: NSView) {
-        super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        ignoresMouseEvents = true
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        animationBehavior = .none
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)))
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        contentView = view
-    }
-
-    // Let her walk off the top edge instead of being pushed down by the menu bar.
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-}
-
-private final class Drawing: NSView {
-    var paint: (CGContext) -> Void = { _ in }
-    override func draw(_ dirtyRect: NSRect) {
-        if let c = NSGraphicsContext.current?.cgContext { paint(c) }
-    }
-}
-
-/// Watches the pointer, asks the brain what to do, and moves two small windows: the dot,
+/// Watches the pointer, asks the brain what to do, and moves two pictures about: the dot,
 /// which tracks every display frame, and the cat, who follows it.
 final class Overlay: NSObject {
     private var brain = Brain()
     private let settings: Settings
-    private let dotView = Drawing(), catView = Drawing()
-    private let dotPane: Pane, catPane: Pane
+    private let stage = Stage()
     private var link: CADisplayLink?
+    /// The screen `link` keeps time with.
+    private var linked: NSScreen?
     private var monitors: [Any] = []
     private var volume: VolumeWatcher?
     private let load = LoadWatcher()
@@ -55,11 +29,7 @@ final class Overlay: NSObject {
 
     init(settings: Settings) {
         self.settings = settings
-        dotPane = Pane(NSSize(width: dotSize, height: dotSize), dotView)
-        catPane = Pane(NSSize(width: 100, height: 100), catView)
         super.init()
-        dotView.paint = { [unowned self] in paintDot($0) }
-        catView.paint = { [unowned self] in paintCat($0) }
         volume = VolumeWatcher { [weak self] in self?.senses.volumeChanged = true; self?.wake() }
 
         let types: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
@@ -69,7 +39,12 @@ final class Overlay: NSObject {
 
         let again: (Notification) -> Void = { [weak self] _ in
             guard let self, settings.on else { return }
-            raise()
+            stage.show()
+            repaint = true
+            // The old timer may have gone with its screen, or stopped while that slept.
+            linked = nil
+            keepTime(with: NSScreen.main)
+            wake()
             SystemPointer.keepHidden()
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: again)
@@ -80,41 +55,34 @@ final class Overlay: NSObject {
         apply()
     }
 
-    private func raise() {
-        stack()
-        Layer.add([dotPane, catPane])
-    }
-
-    /// The dot shows even as it crosses her, except while her paws are on it.
-    private func stack() {
-        for pane in pawsOn ? [dotPane, catPane] : [catPane, dotPane] { pane.orderFrontRegardless() }
-    }
-    private var pawsOn = false
-
-    /// Bring the windows in line with the settings.
+    /// Bring everything in line with the settings.
     func apply() {
         brain.scale = settings.size
         brain.sleepAfter = settings.sleepAfter
-        let b = Painter.window
-        catPane.setContentSize(NSSize(width: ceil(b.width * settings.size), height: ceil(b.height * settings.size)))
+        repaint = true
         if settings.on {
+            stage.show()
             if link == nil {
                 presses = Self.buttons.map(Self.count)
                 lastTick = CACurrentMediaTime()
-                link = dotView.displayLink(target: self, selector: #selector(tick))
-                link?.add(to: .main, forMode: .common)
-                calm = true
-                wake()
+                keepTime(with: NSScreen.main)
             }
             tick()
-            raise()
             if demo || settings.keepPointer { SystemPointer.show() } else { SystemPointer.hide() }
         } else {
-            link?.invalidate(); link = nil
-            dotPane.orderOut(nil); catPane.orderOut(nil)
+            link?.invalidate(); link = nil; linked = nil
+            stage.close()
             SystemPointer.show()
         }
-        catView.needsDisplay = true; dotView.needsDisplay = true
+    }
+
+    private func keepTime(with screen: NSScreen?) {
+        guard let screen, screen != linked else { return }
+        link?.invalidate()
+        linked = screen
+        link = screen.displayLink(target: self, selector: #selector(tick))
+        link?.add(to: .main, forMode: .common)
+        setPace()
     }
 
     func perform(_ m: Motion) {
@@ -138,7 +106,10 @@ final class Overlay: NSObject {
     private func pace(calm now: Bool) {
         guard now != calm else { return }
         calm = now
-        link?.preferredFrameRateRange = now
+        setPace()
+    }
+    private func setPace() {
+        link?.preferredFrameRateRange = calm
             ? CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
             : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     }
@@ -155,7 +126,9 @@ final class Overlay: NSObject {
         clock += min(dt, 0.1)
 
         senses.pointer = demo ? demoPointer() : NSEvent.mouseLocation
-        senses.screen = (NSScreen.screens.first { NSMouseInRect(senses.pointer, $0.frame, false) } ?? NSScreen.main)?.frame ?? senses.screen
+        let screen = NSScreen.screens.first { NSMouseInRect(senses.pointer, $0.frame, false) } ?? NSScreen.main
+        senses.screen = screen?.frame ?? senses.screen
+        keepTime(with: screen)
         if !demo {
             senses.held = CGEventSource.buttonState(.combinedSessionState, button: .left)
             let counts = Self.buttons.map(Self.count)
@@ -169,19 +142,20 @@ final class Overlay: NSObject {
         held = press; jolt = frame.pose.jolt; hadYarn = frame.yarn != nil
         senses.scroll = 0; senses.volumeChanged = false
 
-        // Whole pixels, or the dot shimmers.
-        let k = dotPane.backingScaleFactor
-        func snap(_ v: Double) -> Double { (v * k).rounded() / k }
-        dotPane.setFrameOrigin(NSPoint(x: snap(senses.pointer.x - dotSize / 2), y: snap(senses.pointer.y - dotSize / 2)))
-        catPane.setFrameOrigin(NSPoint(x: snap(frame.at.x + Painter.window.minX * settings.size), y: snap(frame.at.y + Painter.window.minY * settings.size)))
-        if pawsOn != (frame.striking || frame.yarn != nil) { pawsOn.toggle(); stack() }
-        if dotChanged { dotView.needsDisplay = true }
         // A smack is over in a few frames, so it gets all of them.
-        if now - lastPaint > 1.0 / 70 || frame.striking { lastPaint = now; catView.needsDisplay = true }
+        let catToo = repaint || now - lastPaint > 1.0 / 70 || frame.striking
+        if catToo { lastPaint = now }
+        let b = Painter.window, s = settings.size
+        repaint = !stage.set(cat: CGRect(x: frame.at.x + b.minX * s, y: frame.at.y + b.minY * s, width: ceil(b.width * s), height: ceil(b.height * s)),
+                             dot: CGRect(x: senses.pointer.x - dotSize / 2, y: senses.pointer.y - dotSize / 2, width: dotSize, height: dotSize),
+                             pawsOn: frame.striking || frame.yarn != nil,
+                             paintCat: catToo ? paintCat : nil, paintDot: repaint || dotChanged ? paintDot : nil)
         if now - lastLook > 0.25 { lastLook = now; SystemPointer.keepHidden() }
         pace(calm: frame.resting)
     }
     private var held = 0.0, jolt = 0.0, hadYarn = false
+    /// Draw both afresh, whatever has or hasn't changed.
+    private var repaint = true
 
     private func paintCat(_ c: CGContext) {
         let s = settings.size, b = Painter.window
