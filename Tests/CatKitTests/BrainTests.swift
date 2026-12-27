@@ -163,7 +163,7 @@ final class BrainTests: XCTestCase {
                 setUp()
                 senses.screen = CGRect(x: -9000, y: -9000, width: 18000, height: 18000)
                 travel(Double(i), pace: 700, for: 0.6)
-                run(0.15)
+                run(0.7)
                 let before = seen(brain.step(senses, dt: dt).pose)
                 let f = run(0.5) { s, t in
                     if t == 0 { s.left = button == 0 ? 1 : 0; s.right = button == 1 ? 1 : 0; s.middle = button == 2 ? 1 : 0 }
@@ -226,6 +226,7 @@ final class BrainTests: XCTestCase {
                     setUp()
                     senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
                     if let asked { brain.perform(asked) }
+                    var landed: Double?
                     for n in 0..<(from + Int(0.2 * rate)) {
                         hand(&senses, Double(n) / rate)
                         // An ordinary click: a tenth of a second with the button down.
@@ -234,11 +235,11 @@ final class BrainTests: XCTestCase {
                         let f = brain.step(senses, dt: 1 / rate), what = "\(name) at \(rate) Hz, try \(k), frame \(n - from)"
                         guard n >= from else { continue }
                         XCTAssertNil(f.yarn, "\(what): takes a click for a drag")
-                        if (0.15...0.185).contains(Double(n - from) / rate) {
-                            let off = pad(f.pose, 1) - Vec(senses.pointer.x - f.at.x, senses.pointer.y - f.at.y) / brain.scale
-                            XCTAssertLessThan((off * off).sum().squareRoot(), 8, "\(what): paw is not on the dot")
-                        }
+                        let off = pad(f.pose, 1) - Vec(senses.pointer.x - f.at.x, senses.pointer.y - f.at.y) / brain.scale
+                        if landed == nil, f.pose.smack > 0.5, (off * off).sum().squareRoot() < 8 { landed = Double(n - from) / rate }
                     }
+                    let quick = ["running", "running up", "running down", "running on a slant", "racing", "leaping"].contains(name)
+                    XCTAssertLessThan(landed ?? 9, quick ? 0.085 : 0.16, "\(name) at \(rate) Hz, try \(k): paw is late on the dot")
                 }
             }
         }
@@ -277,6 +278,28 @@ final class BrainTests: XCTestCase {
                     let dot = CGPoint(x: (senses.pointer.x - f.at.x) / brain.scale, y: (senses.pointer.y - f.at.y) / brain.scale)
                     let head = f.pose.bones[1].b
                     XCTAssertGreaterThan(hypot(dot.x - head.x, dot.y - head.y), 14, "heading \(i) at \(pace), button \(button): her head is on the dot")
+                }
+            }
+        }
+    }
+
+    func testAHitOnTheRunIsNotTakenForAStride() {
+        for i in stride(from: 0, to: 16, by: 2) {
+            for k in 0..<8 {
+                setUp()
+                senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                let a = Double(i) * .pi / 8, from = 30 + k
+                var other = brain
+                for n in 0..<(from + 3) {
+                    senses.pointer.x += cos(a) * 700 * dt; senses.pointer.y += sin(a) * 700 * dt
+                    senses.left = 0
+                    let plain = other.step(senses, dt: dt).pose
+                    senses.left = n == from ? 1 : 0
+                    let hit = brain.step(senses, dt: dt).pose
+                    // Against her own body, so that merely getting ahead does not count.
+                    let d = (hit.bones[6].b - hit.bones[0].a) - (plain.bones[6].b - plain.bones[0].a), far = (d * d).sum().squareRoot()
+                    if n == from { XCTAssertGreaterThan(far, 6, "heading \(i), try \(k): nothing to see in the first frame") }
+                    if n == from + 2 { XCTAssertGreaterThan(far, 16, "heading \(i), try \(k): looks like a stride") }
                 }
             }
         }

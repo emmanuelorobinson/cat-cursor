@@ -139,7 +139,8 @@ public struct Brain {
 
     private mutating func strike(_ m: Motion) {
         if action?.motion == .stretch { action = nil }
-        smack.start(m); struckAt = clock
+        // Still running, or only just pulling up from it.
+        smack.start(m, running: max(span(speed, 60 * scale, 400 * scale), span(vigour, 120, 340))); struckAt = clock
         stay()
     }
 

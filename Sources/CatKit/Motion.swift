@@ -272,6 +272,9 @@ struct Smack {
     /// How far in she is, how fast that goes, and how long since the last click.
     private var phase = 0.0, rate = 1.0, quiet = 10.0
     private var fresh = false
+    /// How much of a hurry the swing itself is in, from 1. On the run her arms are swinging already,
+    /// and a slow one would pass for another stride: there she is half way into it at once.
+    private var dash = 1.0
     private var from: [Double] = []
     /// Clicked again before the paw was down: each still gets a hit of its own.
     private var waiting: [Motion] = []
@@ -285,17 +288,18 @@ struct Smack {
     }
 
     /// Clicked: at once, or as soon as the paw already on its way is down.
-    mutating func start(_ m: Motion) {
+    mutating func start(_ m: Motion, running: Double) {
         let gap = quiet
         quiet = 0
-        if isOver || phase >= Self.contact { begin(m, hurry: isOver ? 0 : Self.contact * 1.15 / max(gap, 0.01)) }
+        if isOver || phase >= Self.contact { begin(m, hurry: isOver ? 0 : Self.contact * 1.15 / max(gap, 0.01), running: running) }
         else { rate = Self.flurry; if waiting.count < 3 { waiting.append(m) } }
     }
 
     /// Begin, from wherever the last one had got to.
-    private mutating func begin(_ m: Motion, hurry: Double) {
+    private mutating func begin(_ m: Motion, hurry: Double, running: Double = 0) {
         if max(paws.x, paws.y) < 0.01 { raised = 1 }
-        motion = m; phase = Self.lead; fresh = true
+        motion = m; phase = lerp(Self.lead, 0.036, running); fresh = true
+        dash = lerp(1, 1.55, running)
         // Both arms at once is a bigger swing.
         rate = max(m == .pawBoth ? 0.75 : 1, min(Self.flurry, hurry))
         from = numbers
@@ -306,7 +310,7 @@ struct Smack {
         guard !from.isEmpty else { return }
         // Not before the last hit has been seen to land.
         if phase >= Self.contact, !waiting.isEmpty { begin(waiting.removeFirst(), hurry: Self.flurry) }
-        if fresh { fresh = false } else { phase += dt * rate }
+        if fresh { fresh = false } else { phase += dt * (phase < Self.contact ? min(Self.flurry, rate * dash) : rate) }
         let t = phase, now = Smack.at(motion, t), was = Smack.at(motion, 0).numbers
         var n = now.numbers
         func left(_ quick: Double) -> Double { (1 + quick * t) * exp(-quick * t) }
@@ -383,7 +387,7 @@ extension Pose {
         // Thrown out to its own side at the height of her shoulder. Side-on that would not show, so
         // there it goes up in front of her.
         func thrown(_ i: Int) -> Vec {
-            p.shoulder(i) * Vec(1, p.squash) + Vec(p.shift, p.lift) + Vec(31 * side(i) - 35 * cos(turn) * (1 - facing), lerp(13, 21, facing))
+            p.shoulder(i) * Vec(1, p.squash) + Vec(p.shift, p.lift) + Vec(31 * side(i) - 42 * cos(turn) * (1 - facing), lerp(17, 21, facing))
         }
         p.reach = s.paws
         p.pawA = p.within(lerp(dot + pad + Vec(-3.5 * both, 0), thrown(0), s.raised), arm: 0)
