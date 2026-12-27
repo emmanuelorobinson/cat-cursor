@@ -45,6 +45,9 @@ public struct Drive {
     public var pace: Double?, step: Double?
     /// Flat out, 0...1: a run becomes leaps. And digging her heels in to stop.
     public var dash = 0.0, brake = 0.0
+    /// 1 once she has run out of speed. Her stride stops with the ground she covers, so whatever
+    /// part of a bound she was in must be put away, not held.
+    public var halt = 0.0
     /// 1 while she steps backwards to get out of her own way.
     public var back = 0.0
     /// Where the pointer is from her head, −1...1.
@@ -95,7 +98,7 @@ extension Pose {
         case .walk, .run:
             // Standing, walking and running are one movement, mixed by how fast she goes.
             p = .mix(.mix(.stand, .walk(drive.gait), clamp01(drive.step ?? 1)), .run(drive.gait), clamp01(drive.pace ?? (motion == .run ? 1 : 0)))
-            p = .mix(.mix(p, .leap(drive.gait), drive.dash), .skid, drive.brake)
+            p = .mix(.mix(.mix(p, .leap(drive.gait), drive.dash), .stand, drive.halt), .skid, drive.brake)
             // Backing up she sits into it, head drawn in and tail down for balance, eyes on you.
             let k = drive.back
             p.hip += Vec(1.5, -4.5) * k; p.chest += Vec(1.5, 1) * k

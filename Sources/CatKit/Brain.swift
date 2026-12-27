@@ -103,6 +103,8 @@ public struct Brain {
     /// How near she is to flat out, and the top of her speed just lately, for stopping from.
     private var dash = Spring(0), peak = 0.0
     private var skid: (at: Double, hard: Double)?
+    /// How far she has come to a stop out of a run, and when she last had altogether.
+    private var halt = Spring(0), haltedAt = -10.0
     /// When she last had something to do: until a while after, she stays at the angle she did it.
     private var busyAt = -10.0
     /// The far end of a short string tied to the pointer. The line it makes is the way the
@@ -187,7 +189,7 @@ public struct Brain {
         recoil.reach(backing == nil ? 0 : 1, 24, dt)
         drive.back = recoil.value
         drive.pace = pace.value; drive.step = step.value
-        drive.dash = clamp01(dash.value)
+        drive.dash = clamp01(dash.value); drive.halt = clamp01(halt.value)
         drive.brake = skid.map { $0.hard * (span(clock, $0.at, $0.at + 0.05) - span(clock, $0.at + 0.13, $0.at + 0.42)) } ?? 0
         let goal = face(motion, dt: dt)
         smack.advance(clock: clock)
@@ -428,6 +430,13 @@ public struct Brain {
         let pivot = span(abs(facing.speed), 4, 9) * span(vigour, 150, 320)
         pace.reach(max(span(vigour, 320, 400), pivot), 30, dt)
         dash.reach(span(fast, 1900, 4200), 45, dt)
+        // She runs on through the dips of an uneven hand, but when both of them really slow down
+        // the bound folds up as she does, unless she needs her feet to turn on.
+        // Her speed this very moment: the smoothed one is a tenth of a second behind a stop.
+        let instant = max((going * going).sum().squareRoot(), min(rush, (lead * lead).sum().squareRoot())) / legs
+        let spent = 1 - max(span(instant, 60, 260), span(abs(facing.speed), 1, 4))
+        halt.reach(spent * clamp01(pace.value), 45, dt)
+        if halt.value > 0.8 { haltedAt = clock }
         // From standing, the first thing she does is leap.
         if setOff, dash.value > 0.05 { drive.gait = -0.8 }
         // Out of a real sprint she has to dig her heels in.
@@ -454,6 +463,8 @@ public struct Brain {
         if let a = action, !(dragging && clock > a.until - 0.2) { return a.motion }
         if dragging { return .drag }
         if clock - scrolledAt < 0.35 { return .roll }
+        // Fresh out of a run, what little is left to go is a slide to a stop, not a walk.
+        if clock - haltedAt < 0.8, clock - markedAt > 0.12, speed < 90 * legs, !turning, animator.motion != .walk { return idle > Self.rest ? .sit : .stand }
         if speed > 14 && gap > 1.5 || creeping && (speed > 0.8 || clock - markedAt < 0.35 && hypot(pointer.x - tow.x, pointer.y - tow.y) > 6) || turning {
             // A little stickiness, so she doesn't flicker between gaits.
             let speed = max(speed, effort)

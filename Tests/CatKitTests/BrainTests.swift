@@ -663,6 +663,32 @@ final class BrainTests: XCTestCase {
         }
     }
 
+    func testStoppingOutOfARunFoldsUpInsteadOfFreezingStretchedOut() {
+        // The hand can stop at any point of her stride, going any way.
+        for size in [0.31, 0.62, 1.86] {
+            for way in stride(from: 0.0, to: 16, by: 2) {
+                for pace in [400.0, 1100, 1800] {
+                    var worst = 0.0
+                    for k in 0..<8 {
+                        setUp(); brain.scale = size
+                        senses.screen = CGRect(x: -90000, y: -90000, width: 180000, height: 180000)
+                        travel(way, pace: pace * (size / 0.62).squareRoot(), for: 0.35 + Double(k) * 0.035)
+                        var last = brain.step(senses, dt: dt), frozen = 0.0
+                        for f in run(0.8) {
+                            let feet = f.pose.legs.map(\.foot.x), stretched = feet.max()! - feet.min()! > 62
+                            let stirring = zip(f.pose.legs, last.pose.legs).map { abs($0.foot.x - $1.foot.x) / self.dt }.max()!
+                            if stretched, stirring < 150 { frozen += dt }
+                            last = f
+                        }
+                        worst = max(worst, frozen)
+                        XCTAssertNotEqual(last.motion, .run)
+                    }
+                    XCTAssertLessThan(worst, 0.06, "size \(size) heading \(way) at \(pace): held in mid-bound")
+                }
+            }
+        }
+    }
+
     func testReversingShowsEveryAngleBetweenAndGallopsThroughThem() {
         for way in stride(from: 0.0, to: 16, by: 1) {
             setUp()
